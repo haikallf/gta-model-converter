@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <Description>VehicleForge RenderWare (SA) DFF/TXD/COL readers</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\VehicleForge.Core\VehicleForge.Core.csproj" />
+  </ItemGroup>
+
+</Project>

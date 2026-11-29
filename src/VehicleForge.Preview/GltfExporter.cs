@@ -1,0 +1,265 @@
+using System.Numerics;
+using SharpGLTF.Geometry;
+using SharpGLTF.Geometry.VertexTypes;
+using SharpGLTF.Materials;
+using SharpGLTF.Scenes;
+using VehicleForge.Core.Ir;
+using VehicleForge.Core.Reporting;
+
+namespace VehicleForge.Preview;
+
+/// <summary>
+/// Exports a Vehicle IR to a .glb for the preview UI and external viewers.
+/// IR is right-handed Z-up; glTF is right-handed Y-up, so the whole scene is
+/// wrapped in a Z-up→Y-up basis transform (R12).
+/// </summary>
+public sealed class GltfExporter
+{
+    private static readonly Matrix4x4 ZupToYup = Matrix4x4.CreateRotationX(-MathF.PI / 2f);
+
+    public string Export(Vehicle vehicle, string outputPath, Report report)
+    {
+        ArgumentNullException.ThrowIfNull(vehicle);
+        ArgumentNullException.ThrowIfNull(report);
+
+        var scene = new SceneBuilder(vehicle.Name);
+
+        // Node hierarchy from bones.
+        var nodeBuilders = new NodeBuilder[vehicle.Skeleton.Count];
+        for (var i = 0; i < vehicle.Skeleton.Count; i++)
+        {
+            var bone = vehicle.Skeleton[i];
+            var node = new NodeBuilder(bone.Name);
+            nodeBuilders[i] = node;
+            SetLocalTransform(node, bone.LocalTransform);
+        }
+
+        for (var i = 0; i < nodeBuilders.Length; i++)
+        {
+            var parent = vehicle.Skeleton[i].ParentIndex;
+            if (parent >= 0 && parent < nodeBuilders.Length)
+            {
+                nodeBuilders[parent].AddNode(nodeBuilders[i]);
+            }
+            else
+            {
+                scene.AddNode(nodeBuilders[i]);
+            }
+        }
+
+        // Materials.
+        var materialBuilders = vehicle.Materials
+            .Select(m => CreateMaterial(m, vehicle, report))
+            .ToArray();
+
+        // Meshes per part, bound to their bone node.
+        foreach (var part in vehicle.Parts)
+        {
+            if (part.Meshes.Count == 0) continue;
+
+            var node = part.BoneIndex >= 0 && part.BoneIndex < nodeBuilders.Length
+                ? nodeBuilders[part.BoneIndex]
+                : null;
+
+            foreach (var mesh in part.Meshes)
+            {
+                var meshBuilder = BuildMesh(mesh, materialBuilders, report);
+                if (node is not null)
+                {
+                    scene.AddRigidMesh(meshBuilder, node);
+                }
+                else
+                {
+                    scene.AddRigidMesh(meshBuilder, new NodeBuilder(part.Name));
+                }
+            }
+        }
+
+        scene.ApplyBasisTransform(ZupToYup, "vf_basis");
+
+        var model = scene.ToGltf2();
+        Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(outputPath))!);
+        model.SaveGLB(outputPath);
+        report.Info("VF-GLTF-100", $"Exported glTF to '{outputPath}'.");
+        return outputPath;
+    }
+
+    private static MeshBuilder<MaterialBuilder, VertexPositionNormal, VertexTexture1, VertexEmpty> BuildMesh(Core.Ir.Mesh mesh, MaterialBuilder[] materials, Report report)
+    {
+        var builder = new MeshBuilder<MaterialBuilder, VertexPositionNormal, VertexTexture1, VertexEmpty>(mesh.Name);
+
+        MaterialBuilder material;
+        if (mesh.MaterialIndex >= 0 && mesh.MaterialIndex < materials.Length)
+        {
+            material = materials[mesh.MaterialIndex];
+        }
+        else
+        {
+            material = new MaterialBuilder(mesh.Name + "_default").WithDefaultColor();
+            report.Warn("VF-GLTF-101", $"Mesh '{mesh.Name}' has no valid material; using a default.", mesh.Name);
+        }
+
+        var prim = builder.UsePrimitive(material);
+
+        // RW triangle order in the struct is (v2, v1, v3) per 8-byte triangle record;
+        // the reader already normalized to (v0, v1, v2) CCW-compatible order.
+        var positions = mesh.Positions;
+        var normals = mesh.Normals;
+        var uv0 = mesh.UV0;
+
+        if (normals is null or { Count: 0 })
+        {
+            // Compute flat normals from the triangle plane so the mesh still shades.
+            normals = ComputeFlatNormals(positions, mesh.Indices).ToList();
+        }
+        else
+        {
+            // SA normals are not guaranteed unit length; glTF requires it.
+            for (var i = 0; i < normals.Count; i++)
+            {
+                var n = normals[i];
+                var length = n.Length();
+                if (length > 1e-6f && MathF.Abs(length - 1f) > 1e-3f)
+                {
+                    normals[i] = n / length;
+                }
+            }
+        }
+
+        if (uv0 is { Count: > 0 })
+        {
+            for (var i = 0; i + 2 < mesh.Indices.Count; i += 3)
+            {
+                var a = mesh.Indices[i];
+                var b = mesh.Indices[i + 1];
+                var c = mesh.Indices[i + 2];
+                prim.AddTriangle(
+                    BuildVertex(positions[a], normals[a], uv0[a]),
+                    BuildVertex(positions[b], normals[b], uv0[b]),
+                    BuildVertex(positions[c], normals[c], uv0[c]));
+            }
+        }
+        else
+        {
+            for (var i = 0; i + 2 < mesh.Indices.Count; i += 3)
+            {
+                var a = mesh.Indices[i];
+                var b = mesh.Indices[i + 1];
+                var c = mesh.Indices[i + 2];
+                prim.AddTriangle(
+                    BuildVertex(positions[a], normals[a]),
+                    BuildVertex(positions[b], normals[b]),
+                    BuildVertex(positions[c], normals[c]));
+            }
+        }
+
+        return builder;
+    }
+
+    private static VertexBuilder<VertexPositionNormal, VertexTexture1, VertexEmpty> BuildVertex(Vector3 position, Vector3 normal, Vector2 uv) =>
+        new(new VertexPositionNormal(position, normal), new VertexTexture1(uv));
+
+    private static VertexBuilder<VertexPositionNormal, VertexEmpty, VertexEmpty> BuildVertex(Vector3 position, Vector3 normal) =>
+        new(new VertexPositionNormal(position, normal));
+
+    private static Vector3[] ComputeFlatNormals(List<Vector3> positions, List<int> indices)
+    {
+        var normals = new Vector3[positions.Count];
+        for (var i = 0; i + 2 < indices.Count; i += 3)
+        {
+            var a = positions[indices[i]];
+            var b = positions[indices[i + 1]];
+            var c = positions[indices[i + 2]];
+            var normal = Vector3.Normalize(Vector3.Cross(b - a, c - a));
+            normals[indices[i]] = normal;
+            normals[indices[i + 1]] = normal;
+            normals[indices[i + 2]] = normal;
+        }
+
+        return normals;
+    }
+
+    private static MaterialBuilder CreateMaterial(Core.Ir.Material material, Vehicle vehicle, Report report)
+    {
+        var builder = new MaterialBuilder(material.Name)
+            .WithMetallicRoughnessShader();
+
+        var baseColor = material.BaseColor;
+        var channel = builder.UseChannel(KnownChannel.BaseColor);
+        channel.Parameters.CombinedVector = new Vector4(baseColor.X, baseColor.Y, baseColor.Z, baseColor.W);
+
+        if (material.Textures.Diffuse is { } diffuseName)
+        {
+            var texture = vehicle.Textures.FirstOrDefault(t =>
+                string.Equals(t.Name, diffuseName, StringComparison.OrdinalIgnoreCase));
+            if (texture is not null)
+            {
+                var image = SharpGLTF.Materials.ImageBuilder.From(
+                    new SharpGLTF.Memory.MemoryImage(PngEncoder.EncodeRgba(texture.Width, texture.Height, texture.Pixels)),
+                    texture.Name + ".png");
+                channel.UseTexture().WithPrimaryImage(image);
+            }
+            else
+            {
+                report.Warn("VF-GLTF-201", $"Diffuse texture '{diffuseName}' not found in texture set; using base colour.", material.Name);
+            }
+        }
+
+        if (material.Flags.HasFlag(MaterialFlags.DoubleSided))
+        {
+            builder.WithDoubleSide(true);
+        }
+
+        if (material.Flags.HasFlag(MaterialFlags.AlphaBlend))
+        {
+            builder.WithAlpha(SharpGLTF.Materials.AlphaMode.BLEND);
+        }
+        else if (material.Flags.HasFlag(MaterialFlags.AlphaTest))
+        {
+            builder.WithAlpha(SharpGLTF.Materials.AlphaMode.MASK, 0.5f);
+        }
+
+        if (material.Role is MaterialRole.PaintPrimary or MaterialRole.PaintSecondary)
+        {
+            builder.Extras = new System.Text.Json.Nodes.JsonObject
+            {
+                ["paintChannel"] = material.PaintChannel.ToString(),
+            };
+        }
+
+        return builder;
+    }
+
+    private static void SetLocalTransform(NodeBuilder node, Matrix4x4 local)
+    {
+        // RW frame matrices: rows are right/up/forward basis vectors with translation in the last row.
+        // System.Numerics uses column-vector convention; build the same matrix via rows.
+        var right = new Vector3(local.M11, local.M12, local.M13);
+        var up = new Vector3(local.M21, local.M22, local.M23);
+        var forward = new Vector3(local.M31, local.M32, local.M33);
+        var translation = new Vector3(local.M41, local.M42, local.M43);
+
+        var rotation = Quaternion.CreateFromRotationMatrix(
+            new Matrix4x4(
+                right.X, up.X, forward.X, 0,
+                right.Y, up.Y, forward.Y, 0,
+                right.Z, up.Z, forward.Z, 0,
+                0, 0, 0, 1));
+
+        node.WithLocalTranslation(translation);
+        node.WithLocalRotation(rotation);
+    }
+}
+
+file static class MaterialBuilderExtensions
+{
+    /// <summary>Default grey material for meshes without a valid material reference.</summary>
+    public static MaterialBuilder WithDefaultColor(this MaterialBuilder builder)
+    {
+        builder.WithMetallicRoughnessShader();
+        builder.UseChannel(KnownChannel.BaseColor).Parameters.CombinedVector = new Vector4(0.6f, 0.6f, 0.6f, 1);
+        return builder;
+    }
+}
+
+

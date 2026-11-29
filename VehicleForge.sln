@@ -1,0 +1,57 @@
+﻿
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.0.31903.59
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "src", "src", "{629A8248-3B0B-4439-9CD4-B0E2898C378F}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "VehicleForge.Core", "src\VehicleForge.Core\VehicleForge.Core.csproj", "{F37F9305-4CB0-4380-96F9-164DB104F566}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "VehicleForge.Formats.Rw", "src\VehicleForge.Formats.Rw\VehicleForge.Formats.Rw.csproj", "{03830B6D-879C-4F65-B986-5986DA4B003E}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "VehicleForge.Preview", "src\VehicleForge.Preview\VehicleForge.Preview.csproj", "{FEDA7D63-E469-49D5-810A-D5A9489D80F6}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "VehicleForge.Cli", "src\VehicleForge.Cli\VehicleForge.Cli.csproj", "{E7E56AD1-3E8E-4536-808E-4A0CE559213E}"
+EndProject
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "tests", "tests", "{7A08D2C5-2264-454C-94A0-B1AD9D1374CB}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "VehicleForge.Tests", "tests\VehicleForge.Tests\VehicleForge.Tests.csproj", "{11300F87-8C95-45B8-9190-F8A14567A20A}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|Any CPU = Debug|Any CPU
+		Release|Any CPU = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(SolutionProperties) = preSolution
+		HideSolutionNode = FALSE
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{F37F9305-4CB0-4380-96F9-164DB104F566}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{F37F9305-4CB0-4380-96F9-164DB104F566}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{F37F9305-4CB0-4380-96F9-164DB104F566}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{F37F9305-4CB0-4380-96F9-164DB104F566}.Release|Any CPU.Build.0 = Release|Any CPU
+		{03830B6D-879C-4F65-B986-5986DA4B003E}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{03830B6D-879C-4F65-B986-5986DA4B003E}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{03830B6D-879C-4F65-B986-5986DA4B003E}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{03830B6D-879C-4F65-B986-5986DA4B003E}.Release|Any CPU.Build.0 = Release|Any CPU
+		{FEDA7D63-E469-49D5-810A-D5A9489D80F6}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{FEDA7D63-E469-49D5-810A-D5A9489D80F6}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{FEDA7D63-E469-49D5-810A-D5A9489D80F6}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{FEDA7D63-E469-49D5-810A-D5A9489D80F6}.Release|Any CPU.Build.0 = Release|Any CPU
+		{E7E56AD1-3E8E-4536-808E-4A0CE559213E}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{E7E56AD1-3E8E-4536-808E-4A0CE559213E}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{E7E56AD1-3E8E-4536-808E-4A0CE559213E}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{E7E56AD1-3E8E-4536-808E-4A0CE559213E}.Release|Any CPU.Build.0 = Release|Any CPU
+		{11300F87-8C95-45B8-9190-F8A14567A20A}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{11300F87-8C95-45B8-9190-F8A14567A20A}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{11300F87-8C95-45B8-9190-F8A14567A20A}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{11300F87-8C95-45B8-9190-F8A14567A20A}.Release|Any CPU.Build.0 = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(NestedProjects) = preSolution
+		{F37F9305-4CB0-4380-96F9-164DB104F566} = {629A8248-3B0B-4439-9CD4-B0E2898C378F}
+		{03830B6D-879C-4F65-B986-5986DA4B003E} = {629A8248-3B0B-4439-9CD4-B0E2898C378F}
+		{FEDA7D63-E469-49D5-810A-D5A9489D80F6} = {629A8248-3B0B-4439-9CD4-B0E2898C378F}
+		{E7E56AD1-3E8E-4536-808E-4A0CE559213E} = {629A8248-3B0B-4439-9CD4-B0E2898C378F}
+		{11300F87-8C95-45B8-9190-F8A14567A20A} = {7A08D2C5-2264-454C-94A0-B1AD9D1374CB}
+	EndGlobalSection
+EndGlobal

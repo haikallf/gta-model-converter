@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+    <Description>VehicleForge unit, reader, golden and CLI tests</Description>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\VehicleForge.Core\VehicleForge.Core.csproj" />
+    <ProjectReference Include="..\..\src\VehicleForge.Formats.Rw\VehicleForge.Formats.Rw.csproj" />
+    <ProjectReference Include="..\..\src\VehicleForge.Preview\VehicleForge.Preview.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="xunit" />
+    <PackageReference Include="xunit.runner.visualstudio" />
+    <PackageReference Include="Verify.Xunit" />
+  </ItemGroup>
+
+</Project>

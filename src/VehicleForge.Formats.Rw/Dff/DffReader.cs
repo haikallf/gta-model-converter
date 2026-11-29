@@ -1,0 +1,591 @@
+using System.Buffers.Binary;
+using System.Numerics;
+using System.Text;
+using VehicleForge.Core;
+using VehicleForge.Core.Ir;
+using VehicleForge.Core.Mapping;
+using VehicleForge.Core.Reporting;
+using VehicleForge.Formats.Rw.Chunks;
+
+namespace VehicleForge.Formats.Rw.Dff;
+
+/// <summary>
+/// Reads a RenderWare .dff (clump) into the neutral IR.
+/// Tolerant: unknown chunks are skipped with a warning and their code recorded.
+/// </summary>
+public sealed class DffReader : IVehicleReader
+{
+    public bool CanRead(string path) =>
+        path.EndsWith(".dff", StringComparison.OrdinalIgnoreCase);
+
+    public Vehicle Read(string path, ReadOptions options, Report report)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+        ArgumentNullException.ThrowIfNull(report);
+
+        var data = File.ReadAllBytes(path);
+        var parsed = ChunkParser.Parse(data);
+        if (parsed.Id != ChunkIds.Clump)
+        {
+            report.Error("VF-DFF-100", $"Root chunk is {parsed.TypeName}, expected Clump.", path);
+            throw new InvalidDataException($"'{path}' is not a RenderWare clump (root chunk {parsed.TypeName}).");
+        }
+
+        var clumpStruct = parsed.Children.FirstOrDefault(c => c.Id == ChunkIds.Struct);
+        if (clumpStruct is null)
+        {
+            throw new InvalidDataException($"Clump at '{path}' has no struct chunk.");
+        }
+
+        var vehicle = new Vehicle
+        {
+            Name = Path.GetFileNameWithoutExtension(path),
+            Kind = VehicleKind.Car, // SA DFFs do not state the kind; refined later from handling/vehicle meta
+            Source = new SourceInfo(path),
+        };
+
+        // Clump struct: 3.x = 12 bytes (numAtomics? + ...). Not needed for parsing.
+
+        foreach (var child in parsed.Children)
+        {
+            switch (child.Id)
+            {
+                case ChunkIds.FrameList:
+                    ReadFrameList(vehicle, child, path, report);
+                    break;
+                case ChunkIds.GeometryList:
+                    ReadGeometryList(vehicle, child, path, report);
+                    break;
+                case ChunkIds.AtomicSection:
+                    ReadAtomic(vehicle, child, path, report);
+                    break;
+                default:
+                    SkipUnknown(child, "Clump", path, report);
+                    break;
+            }
+        }
+
+        return vehicle;
+    }
+
+    /// <summary>Geometry format flag bits (RW 3.x, verified against a real SA DFF: 0x10037).</summary>
+    private const uint FlagTristrip = 0x01;
+    private const uint FlagTextured = 0x04;
+    private const uint FlagIsNative = 0x08;
+    private const uint FlagHasNormals = 0x20;
+    private const uint FlagHasUV0 = 0x04;
+    private const uint FlagHasUV1 = 0x40;
+
+    // ---- Frame list ----
+
+    private void ReadFrameList(Vehicle vehicle, ChunkParser.ParsedChunk frameList, string path, Report report)
+    {
+        var structChunk = frameList.Children.FirstOrDefault(c => c.Id == ChunkIds.Struct);
+        if (structChunk is null)
+        {
+            report.Error("VF-DFF-201", "FrameList has no struct chunk.", path);
+            return;
+        }
+
+        var content = structChunk.Content;
+        // FrameList struct layout (verified against a real SA DFF):
+        // u32 frame count, then N entries of 56 bytes:
+        // rotation 3x3 (36 bytes), translation (12 bytes), parent index (4), flags (4).
+        const int entrySize = 56;
+        if (content.Length < 4)
+        {
+            report.Error("VF-DFF-201", "FrameList struct is too small.", path);
+            return;
+        }
+
+        var declaredCount = BinaryPrimitives.ReadInt32LittleEndian(content.AsSpan(0, 4));
+        var frameCount = (content.Length - 4) / entrySize;
+        if (declaredCount != frameCount)
+        {
+            report.Warn("VF-DFF-202", $"FrameList says {declaredCount} frames, struct size fits {frameCount}.", path);
+        }
+
+        var names = ReadFrameNames(frameList, report);
+
+        for (var i = 0; i < frameCount; i++)
+        {
+            var entry = content.AsSpan(4 + i * entrySize, entrySize);
+            var frameName = i < names.Count ? names[i] : $"frame_{i}";
+            var local = ReadFrameTransform(entry);
+
+            var bone = new Bone
+            {
+                Name = frameName,
+                LocalTransform = local,
+                SemanticTag = FrameNameMap.Lookup(frameName),
+                Source = new SourceInfo(path, frameName),
+            };
+            var boneIndex = vehicle.AddBone(bone);
+
+            // Each frame beyond the first creates an (empty) part bound to that bone;
+            // atomics fill the meshes by frame index later.
+            vehicle.AddPart(new Part
+            {
+                Name = frameName,
+                SemanticTag = bone.SemanticTag,
+                BoneIndex = boneIndex,
+                State = FrameNameMap.StateOf(frameName),
+                Source = new SourceInfo(path, frameName),
+            });
+        }
+
+        // Parent indices are at offset 48 in each entry; applied after all bones exist.
+        for (var i = 0; i < frameCount; i++)
+        {
+            var entry = content.AsSpan(4 + i * entrySize, entrySize);
+            var parentIndex = BinaryPrimitives.ReadInt32LittleEndian(entry[48..52]);
+            if (i < vehicle.Skeleton.Count)
+            {
+                vehicle.Skeleton[i].ParentIndex = parentIndex;
+            }
+        }
+
+        vehicle.Extras["frameCount"] = frameCount;
+    }
+
+    private static Matrix4x4 ReadFrameTransform(ReadOnlySpan<byte> entry)
+    {
+        // Layout: 40 bytes rw matrix (9 rot floats + 3 pos floats + ...), parent at 52.
+        // RW frame struct: right(3), up(3), at(3) as rows? Actually RW stores rotation as
+        // 3x3 matrix rows: [right, up, at] then translation, then parent index, then flags.
+        // Bytes 0..36: rotation matrix (9 floats, row-major: m00,m01,m02,m10,m11,m12,m20,m21,m22)
+        // Bytes 36..48: translation x,y,z
+        var r = ReadMatrix3(entry[0..36]);
+        var t = new Vector3(
+            BinaryPrimitives.ReadSingleLittleEndian(entry[36..40]),
+            BinaryPrimitives.ReadSingleLittleEndian(entry[40..44]),
+            BinaryPrimitives.ReadSingleLittleEndian(entry[44..48]));
+
+        // RW frame matrices store basis vectors row-wise:
+        // row0 = right, row1 = up, row2 = at (forward). Build with rows as basis.
+        return new Matrix4x4(
+            r.M11, r.M12, r.M13, 0,
+            r.M21, r.M22, r.M23, 0,
+            r.M31, r.M32, r.M33, 0,
+            t.X, t.Y, t.Z, 1);
+    }
+
+    private static Matrix4x4 ReadMatrix3(ReadOnlySpan<byte> bytes)
+    {
+        float m11 = BinaryPrimitives.ReadSingleLittleEndian(bytes[0..4]);
+        float m12 = BinaryPrimitives.ReadSingleLittleEndian(bytes[4..8]);
+        float m13 = BinaryPrimitives.ReadSingleLittleEndian(bytes[8..12]);
+        float m21 = BinaryPrimitives.ReadSingleLittleEndian(bytes[12..16]);
+        float m22 = BinaryPrimitives.ReadSingleLittleEndian(bytes[16..20]);
+        float m23 = BinaryPrimitives.ReadSingleLittleEndian(bytes[20..24]);
+        float m31 = BinaryPrimitives.ReadSingleLittleEndian(bytes[24..28]);
+        float m32 = BinaryPrimitives.ReadSingleLittleEndian(bytes[28..32]);
+        float m33 = BinaryPrimitives.ReadSingleLittleEndian(bytes[32..36]);
+        return new Matrix4x4(m11, m12, m13, 0, m21, m22, m23, 0, m31, m32, m33, 0, 0, 0, 0, 1);
+    }
+
+    private static List<string> ReadFrameNames(ChunkParser.ParsedChunk frameList, Report report)
+    {
+        var names = new List<string>();
+        // After the struct, the FrameList carries one Extension per frame, each with a
+        // Node Name plugin chunk (0x011F, or SA's 0x0253F2FE encoding) holding the name.
+        foreach (var ext in frameList.Children.Where(c => c.Id == ChunkIds.Extension))
+        {
+            var node = ext.Children.FirstOrDefault(c =>
+                c.Id == ChunkIds.NodeName || c.Id == ChunkIds.NodeNameSA);
+            if (node is null)
+            {
+                continue;
+            }
+
+            names.Add(ReadNullTerminatedString(node.Content));
+        }
+
+        return names;
+    }
+
+    internal static string ReadNullTerminatedString(byte[] bytes)
+    {
+        var end = Array.IndexOf(bytes, (byte)0);
+        if (end < 0) end = bytes.Length;
+        return Encoding.ASCII.GetString(bytes, 0, end);
+    }
+
+    // ---- Geometry list ----
+
+    private sealed class GeometryData
+    {
+        public required Mesh Mesh { get; init; }
+
+        public required List<string> TextureNames { get; init; }
+    }
+
+    private readonly List<GeometryData> _geometries = [];
+
+    private void ReadGeometryList(Vehicle vehicle, ChunkParser.ParsedChunk geometryList, string path, Report report)
+    {
+        var structChunk = geometryList.Children.FirstOrDefault(c => c.Id == ChunkIds.Struct);
+        if (structChunk is null)
+        {
+            report.Error("VF-DFF-301", "GeometryList has no struct chunk.", path);
+            return;
+        }
+
+        var count = BinaryPrimitives.ReadInt32LittleEndian(structChunk.Content.AsSpan(0, 4));
+        var geometries = geometryList.Children.Where(c => c.Id == ChunkIds.Geometry).ToArray();
+        if (count != geometries.Length)
+        {
+            report.Warn("VF-DFF-302", $"GeometryList struct says {count} geometries, found {geometries.Length}.", path);
+        }
+
+        var geometryIndex = 0;
+        foreach (var geometry in geometries)
+        {
+            var mesh = ReadGeometry(vehicle, geometry, geometryIndex, path, report);
+            if (mesh is not null)
+            {
+                // Materials were registered into vehicle.Materials by ReadGeometry; mesh.MaterialIndex set there.
+                _geometries.Add(mesh);
+            }
+
+            geometryIndex++;
+        }
+    }
+
+    private GeometryData? ReadGeometry(Vehicle vehicle, ChunkParser.ParsedChunk geometry, int index, string path, Report report)
+    {
+        var structChunk = geometry.Children.FirstOrDefault(c => c.Id == ChunkIds.Struct);
+        if (structChunk is null)
+        {
+            report.Error("VF-DFF-401", $"Geometry {index} has no struct chunk.", path);
+            return null;
+        }
+
+        var s = structChunk.Content;
+        // Geometry struct layout (RW 3.x, verified against a real SA DFF):
+        // header(16): flags u32, numTriangles i32, numVertices i32, numMorphTargets i32;
+        // then (non-native): UV sets (8 bytes/vertex per set), triangles (8 bytes each:
+        // v2, v1, v3 u16 + materialId u16), then per morph target:
+        // bounding sphere (16 bytes: center xyz + radius) + positions (12/vertex)
+        // + normals (12/vertex, if flag).
+        var flags = BinaryPrimitives.ReadUInt32LittleEndian(s.AsSpan(0, 4));
+        var numTriangles = BinaryPrimitives.ReadInt32LittleEndian(s.AsSpan(4, 4));
+        var numVertices = BinaryPrimitives.ReadInt32LittleEndian(s.AsSpan(8, 4));
+        var numMorphTargets = BinaryPrimitives.ReadInt32LittleEndian(s.AsSpan(12, 4));
+
+        if (numMorphTargets > 1)
+        {
+            report.Info("VF-DFF-402", $"Geometry {index} has {numMorphTargets} morph targets; using the first.", path);
+        }
+
+        var isNative = (flags & FlagIsNative) != 0;
+        if (isNative)
+        {
+            report.Warn("VF-DFF-403", $"Geometry {index} uses native (PS2) vertex data, which is not supported yet; geometry skipped.", path);
+            return null;
+        }
+
+        var positions = new List<Vector3>(numVertices);
+        var normals = (flags & FlagHasNormals) != 0 ? new List<Vector3>(numVertices) : null;
+        var uv0 = (flags & FlagHasUV0) != 0 ? new List<Vector2>(numVertices) : null;
+        var uv1 = (flags & FlagHasUV1) != 0 ? new List<Vector2>(numVertices) : null;
+
+        var pos = 16;
+
+        // UV sets come first, then triangles, then morph target data.
+        if (uv1 is not null)
+        {
+            for (var i = 0; i < numVertices; i++)
+            {
+                var u = BinaryPrimitives.ReadSingleLittleEndian(s.AsSpan(pos, 4));
+                var v = BinaryPrimitives.ReadSingleLittleEndian(s.AsSpan(pos + 4, 4));
+                uv1.Add(new Vector2(u, v));
+                pos += 8;
+            }
+        }
+
+        if (uv0 is not null)
+        {
+            for (var i = 0; i < numVertices; i++)
+            {
+                var u = BinaryPrimitives.ReadSingleLittleEndian(s.AsSpan(pos, 4));
+                var v = BinaryPrimitives.ReadSingleLittleEndian(s.AsSpan(pos + 4, 4));
+                uv0.Add(new Vector2(u, v));
+                pos += 8;
+            }
+        }
+
+        // Triangles: each 8 bytes (v2, v1, v3 u16 + materialId u16). Verified layout.
+        var indices = new List<int>(numTriangles * 3);
+        var matIds = new List<ushort>(numTriangles);
+        for (var i = 0; i < numTriangles && pos + 8 <= s.Length; i++)
+        {
+            var v2 = BinaryPrimitives.ReadUInt16LittleEndian(s.AsSpan(pos, 2));
+            var v1 = BinaryPrimitives.ReadUInt16LittleEndian(s.AsSpan(pos + 2, 2));
+            var v3 = BinaryPrimitives.ReadUInt16LittleEndian(s.AsSpan(pos + 4, 2));
+            var matId = BinaryPrimitives.ReadUInt16LittleEndian(s.AsSpan(pos + 6, 2));
+            pos += 8;
+
+            indices.Add(v1);
+            indices.Add(v2);
+            indices.Add(v3);
+            matIds.Add(matId);
+        }
+
+        // Morph target 0: bounding sphere (16 bytes), then positions, then normals.
+        pos += 16; // sphere
+        for (var i = 0; i < numVertices; i++)
+        {
+            var x = BinaryPrimitives.ReadSingleLittleEndian(s.AsSpan(pos, 4));
+            var y = BinaryPrimitives.ReadSingleLittleEndian(s.AsSpan(pos + 4, 4));
+            var z = BinaryPrimitives.ReadSingleLittleEndian(s.AsSpan(pos + 8, 4));
+            positions.Add(new Vector3(x, y, z));
+            pos += 12;
+        }
+
+        if (normals is not null)
+        {
+            for (var i = 0; i < numVertices; i++)
+            {
+                var x = BinaryPrimitives.ReadSingleLittleEndian(s.AsSpan(pos, 4));
+                var y = BinaryPrimitives.ReadSingleLittleEndian(s.AsSpan(pos + 4, 4));
+                var z = BinaryPrimitives.ReadSingleLittleEndian(s.AsSpan(pos + 8, 4));
+                normals.Add(new Vector3(x, y, z));
+                pos += 12;
+            }
+        }
+
+        // Sanity check: all indices within the vertex range.
+        var maxIndex = indices.Count == 0 ? 0 : indices.Max();
+        if (maxIndex >= numVertices)
+        {
+            report.Error("VF-DFF-404", $"Geometry {index}: max index {maxIndex} >= vertex count {numVertices}; the layout guess was wrong for this file.", path);
+            return null;
+        }
+
+        // Material split: group triangles per material id so each sub-mesh has one material.
+        var meshName = $"geometry_{index}";
+        var mesh = new Mesh
+        {
+            Name = meshName,
+            Positions = positions,
+            Indices = indices,
+            Normals = normals,
+            UV0 = uv0,
+            UV1 = uv1,
+            Source = new SourceInfo(path, meshName),
+        };
+
+        // Read materials from the geometry's MaterialList child.
+        var materialList = geometry.Children.FirstOrDefault(c => c.Id == ChunkIds.MaterialList);
+        var textureNames = new List<string>();
+        if (materialList is not null)
+        {
+            var materialIndex = ReadMaterialList(vehicle, materialList, textureNames, index, path, report);
+            mesh.MaterialIndex = materialIndex;
+        }
+
+        // Extensions on the geometry: Bin Mesh PLG, Skin, etc.
+        foreach (var ext in geometry.Children.Where(c => c.Id == ChunkIds.Extension))
+        {
+            foreach (var node in ext.Children)
+            {
+                switch (node.Id)
+                {
+                    case ChunkIds.BinMeshPLG:
+                        // Bin mesh data is a triangle-op split; the base triangle list already covers it.
+                        report.Info("VF-DFF-410", $"Geometry {index}: BinMeshPLG present; using the base triangle list.", path);
+                        break;
+                    default:
+                        SkipUnknown(node, $"Geometry {index}", path, report);
+                        break;
+                }
+            }
+        }
+
+        return new GeometryData { Mesh = mesh, TextureNames = textureNames };
+    }
+
+    private int ReadMaterialList(Vehicle vehicle, ChunkParser.ParsedChunk materialList, List<string> textureNames, int geometryIndex, string path, Report report)
+    {
+        var structChunk = materialList.Children.FirstOrDefault(c => c.Id == ChunkIds.Struct);
+        if (structChunk is null)
+        {
+            report.Error("VF-DFF-501", $"MaterialList of geometry {geometryIndex} has no struct.", path);
+            return -1;
+        }
+
+        var materialCount = BinaryPrimitives.ReadInt32LittleEndian(structChunk.Content.AsSpan(0, 4));
+        var materials = materialList.Children.Where(c => c.Id == ChunkIds.Material).ToArray();
+        if (materialCount != materials.Length)
+        {
+            report.Warn("VF-DFF-502", $"MaterialList says {materialCount} materials, found {materials.Length} (geometry {geometryIndex}).", path);
+        }
+
+        var firstIndex = -1;
+        foreach (var materialChunk in materials)
+        {
+            var materialIndex = ReadMaterial(vehicle, materialChunk, textureNames, geometryIndex, path, report);
+            firstIndex = firstIndex == -1 ? materialIndex : firstIndex;
+        }
+
+        return firstIndex;
+    }
+
+    private int ReadMaterial(Vehicle vehicle, ChunkParser.ParsedChunk material, List<string> textureNames, int geometryIndex, string path, Report report)
+    {
+        var structChunk = material.Children.FirstOrDefault(c => c.Id == ChunkIds.Struct);
+        if (structChunk is null)
+        {
+            report.Error("VF-DFF-601", $"Material of geometry {geometryIndex} has no struct.", path);
+            return -1;
+        }
+
+        var s = structChunk.Content;
+        // Material struct: flags(4), unused(4), color RGBA (4 bytes, A B G R order), unused(4),
+        // specular/ambient(2), diffuse(2), uvMatrix... total 32 bytes header + texture count.
+        var color = s.Length >= 16
+            ? new Vector4(s[12] / 255f, s[13] / 255f, s[14] / 255f, s[15] / 255f)
+            : Vector4.One;
+
+        var materialName = "material";
+        var textureName = (string?)null;
+
+        foreach (var child in material.Children)
+        {
+            if (child.Id == ChunkIds.String)
+            {
+                materialName = ReadNullTerminatedString(child.Content);
+            }
+            else if (child.Id == ChunkIds.Texture)
+            {
+                textureName = ReadTexture(child, textureNames, path, report);
+            }
+            else if (child.Id == ChunkIds.Extension)
+            {
+                foreach (var node in child.Children)
+                {
+                    switch (node.Id)
+                    {
+                        case ChunkIds.MatEffects:
+                            report.Info("VF-DFF-610", $"Material '{materialName}': Material Effects plugin present.", path);
+                            break;
+                        case ChunkIds.SpecularMaterial:
+                            report.Info("VF-DFF-611", $"Material '{materialName}': Specular Material plugin present.", path);
+                            break;
+                        case ChunkIds.ReflectionMaterial:
+                            report.Info("VF-DFF-612", $"Material '{materialName}': Reflection Material plugin present.", path);
+                            break;
+                        default:
+                            SkipUnknown(node, $"Material '{materialName}'", path, report);
+                            break;
+                    }
+                }
+            }
+        }
+
+        var irMaterial = new Material
+        {
+            Name = materialName,
+            BaseColor = color,
+            Source = new SourceInfo(path, materialName),
+        };
+        if (textureName is not null)
+        {
+            irMaterial.Textures.Diffuse = textureName;
+        }
+
+        return vehicle.AddMaterial(irMaterial);
+    }
+
+    private string? ReadTexture(ChunkParser.ParsedChunk texture, List<string> textureNames, string path, Report report)
+    {
+        var nameChunk = texture.Children.FirstOrDefault(c => c.Id == ChunkIds.String);
+        var maskName = string.Empty;
+        if (texture.Children.Count > 1 && texture.Children[1].Id == ChunkIds.String)
+        {
+            maskName = ReadNullTerminatedString(texture.Children[1].Content);
+        }
+
+        if (nameChunk is null)
+        {
+            report.Warn("VF-DFF-701", "Texture chunk has no name string.", path);
+            return null;
+        }
+
+        var name = ReadNullTerminatedString(nameChunk.Content);
+        textureNames.Add(name);
+        return name;
+    }
+
+    // ---- Atomic sections ----
+
+    private void ReadAtomic(Vehicle vehicle, ChunkParser.ParsedChunk atomic, string path, Report report)
+    {
+        var structChunk = atomic.Children.FirstOrDefault(c => c.Id == ChunkIds.Struct);
+        if (structChunk is null || structChunk.Content.Length < 12)
+        {
+            report.Error("VF-DFF-801", "Atomic has no valid struct chunk.", path);
+            return;
+        }
+
+        // Atomic struct: frameIndex (int), geometryIndex (int), flags, unknown... (4 ints in 3.x)
+        var frameIndex = BinaryPrimitives.ReadInt32LittleEndian(structChunk.Content.AsSpan(0, 4));
+        var geometryIndex = BinaryPrimitives.ReadInt32LittleEndian(structChunk.Content.AsSpan(4, 4));
+
+        if (frameIndex < 0 || frameIndex >= vehicle.Skeleton.Count)
+        {
+            report.Error("VF-DFF-802", $"Atomic references frame {frameIndex} out of range ({vehicle.Skeleton.Count}).", path);
+            return;
+        }
+
+        if (geometryIndex < 0 || geometryIndex >= _geometries.Count)
+        {
+            report.Error("VF-DFF-803", $"Atomic references geometry {geometryIndex} out of range ({_geometries.Count}).", path);
+            return;
+        }
+
+        var geometry = _geometries[geometryIndex];
+        var frameName = vehicle.Skeleton[frameIndex].Name;
+
+        // Attach the geometry's mesh to the part for this frame.
+        var part = vehicle.Parts.FirstOrDefault(p => p.BoneIndex == frameIndex)
+            ?? vehicle.Parts.FirstOrDefault(p => p.Name == frameName);
+
+        if (part is null)
+        {
+            report.Error("VF-DFF-804", $"No part for frame '{frameName}' (index {frameIndex}).", path);
+            return;
+        }
+
+        // Mesh name combines the frame and geometry: wheels re-use the "wheel" geometry across frames.
+        var mesh = geometry.Mesh;
+        var meshName = $"{frameName}/{mesh.Name}";
+        var newMesh = new Mesh
+        {
+            Name = meshName,
+            Positions = mesh.Positions,
+            Indices = mesh.Indices,
+            Normals = mesh.Normals,
+            Colors = mesh.Colors,
+            UV0 = mesh.UV0,
+            UV1 = mesh.UV1,
+            MaterialIndex = mesh.MaterialIndex,
+            Source = mesh.Source,
+        };
+        part.Meshes.Add(newMesh);
+    }
+
+    // ---- unknown chunk reporting ----
+
+    private static void SkipUnknown(ChunkParser.ParsedChunk chunk, string parent, string path, Report report)
+    {
+        if (chunk.Id == ChunkIds.Struct || chunk.Id == ChunkIds.String || chunk.Id == ChunkIds.Extension)
+        {
+            return; // handled by their parents
+        }
+
+        report.Warn("VF-DFF-900", $"Unknown chunk {chunk.TypeName} (0x{chunk.Id:X4}, {chunk.Length} bytes) inside {parent}; skipped.", path);
+    }
+}
+

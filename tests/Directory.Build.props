@@ -1,0 +1,11 @@
+<Project>
+
+  <Import Project="..\src\Directory.Build.props" />
+
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+    <!-- Test methods use underscores (xUnit convention) -->
+    <NoWarn>$(NoWarn);CA1707</NoWarn>
+  </PropertyGroup>
+
+</Project>

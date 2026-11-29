@@ -5,3 +5,30 @@ markdowns/
 spikes/out/
 spikes/*/bin/
 spikes/*/obj/
+
+# build outputs
+[Bb]in/
+[Oo]bj/
+artifacts/
+
+# local test settings (game paths, never committed)
+tests/**/local.settings.json
+tests/local.settings.json
+
+# game / asset files must never be committed (except tiny synthetic fixtures under tests)
+*.dff
+*.txd
+*.yft
+*.ytd
+*.col
+*.glb
+!tests/fixtures/*.dff
+!tests/fixtures/*.txd
+
+# IDE
+.vs/
+.vscode/
+*.user
+
+# NuGet
+*.nupkg
