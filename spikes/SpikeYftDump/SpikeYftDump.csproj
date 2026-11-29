@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>disable</Nullable>
+    <AssemblyName>spike-yft-dump</AssemblyName>
+    <RootNamespace>GtaAssetConverter.Spikes</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- Reference the locally built CodeWalker.Core (cloned outside this repo; never committed). -->
+    <Reference Include="CodeWalker.Core">
+      <HintPath>$(CodeWalkerHome)\CodeWalker.Core\bin\Release\netstandard2.0\CodeWalker.Core.dll</HintPath>
+    </Reference>
+    <!-- CodeWalker.Core depends on SharpDX; NuGet provides the assemblies next to the exe. -->
+    <PackageReference Include="SharpDX" Version="4.2.0" />
+    <PackageReference Include="SharpDX.Mathematics" Version="4.2.0" />
+  </ItemGroup>
+
+</Project>

@@ -1,2 +1,7 @@
 # Project docs (planning markdowns, not part of the shipped code)
 markdowns/
+
+# spike build outputs and dumps
+spikes/out/
+spikes/*/bin/
+spikes/*/obj/
