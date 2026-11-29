@@ -106,6 +106,9 @@ namespace GtaAssetConverter.Spikes
                     RpfFile.CreateFile(dlc.Root, rootMeta, File.ReadAllBytes(p));
             }
 
+            // empty mods.rpf (flatbed3's is a 512-byte empty RPF; content.xml references it)
+            var modsRpf = RpfFile.CreateNew(gta5, "mods.rpf", RpfEncryption.OPEN);
+            Console.WriteLine("mods.rpf created (empty)");
             // vehicles.rpf holding the converted vehicle files
             var vehiclesRpf = RpfFile.CreateNew(gta5, "vehicles.rpf", RpfEncryption.OPEN);
 
@@ -168,5 +171,6 @@ namespace GtaAssetConverter.Spikes
         }
     }
 }
+
 
 
