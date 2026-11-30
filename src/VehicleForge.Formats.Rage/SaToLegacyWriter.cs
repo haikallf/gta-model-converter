@@ -840,53 +840,27 @@ public sealed class SaToLegacyWriter
         // Without this, AssignGeometryShaders resolves the old id to null and the
         // renderer NREs (CodeWalker crash, game crash — verified M5).
         var children = FragmentChildren(fragment).ToList();
-        var oldIndexToNew = new Dictionary<int, int>();
         foreach (var child in children)
         {
-            // NOTE: `existing` (the ORIGINAL template shader list) is used here, not
-            // the live ShaderGroup — the group was already replaced with the new list.
-            foreach (var models in new[] { child.DrawableModels?.High, child.DrawableModels?.Med, child.DrawableModels?.Low, child.DrawableModels?.VLow })
-            {
-                foreach (var model in models ?? [])
-                {
-                    if (model?.Geometries is null)
-                    {
-                        continue;
-                    }
-
-                    foreach (var geometry in model.Geometries)
-                    {
-                        var oldId = geometry.ShaderID;
-                        if (oldId >= existing.Length || existing[oldId] is null)
-                        {
-                            continue;
-                        }
-
-                        if (!oldIndexToNew.TryGetValue(oldId, out var newId))
-                        {
-                            // Append a copy of the old shader so its parameters survive.
-                            oldIndexToNew[oldId] = newId = newShaders.Count;
-                            newShaders.Add(existing[oldId]);
-                        }
-
-                        geometry.ShaderID = (ushort)newId;
-                    }
-
-                    model.ShaderMapping = model.Geometries.Select(g => g.ShaderID).ToArray();
-                }
-            }
-
+            // The children's geometry is template bodywork (sultan wheels, hubs) that
+            // duplicates the SA meshes placed in the main drawable. Stock empty
+            // children carry no DrawableModels block at all, so the whole block is
+            // dropped (empty-but-present LOD lists write a block the reader chokes on,
+            // and a model with zero geometries breaks the writer).
+            child.DrawableModels = null;
+            child.AllModels = [];
             child.BuildRenderMasks();
         }
 
-        // The shader list grew: re-assign the array on the group (counts included).
+        // The shader list stays: re-assign the array on the group (counts included).
         group.Shaders.data_items = newShaders.ToArray();
         group.ShadersCount1 = (ushort)newShaders.Count;
 
         drawable.BuildRenderMasks();
-        report.Info("VF-SAW-314", $"Shader set replaced: {newShaders.Count} shaders ({string.Join(", ", newShaders.Select(s => YftReader.ResolveShaderName(s.Name)))}); {oldIndexToNew.Count} child shaders carried over.");
+        report.Info("VF-SAW-314", $"Shader set replaced: {newShaders.Count} shaders ({string.Join(", ", newShaders.Select(s => YftReader.ResolveShaderName(s.Name)))}); {children.Count} template child drawables emptied.");
         return newShaders.Count;
     }
+
 
     /// <summary>The fragment's physics child drawables (wheels, hubs, glass shards).</summary>
     private static IEnumerable<FragDrawable> FragmentChildren(FragType fragment)
@@ -1105,3 +1079,4 @@ public sealed class SaToLegacyWriter
     }
 }
 #endif
+

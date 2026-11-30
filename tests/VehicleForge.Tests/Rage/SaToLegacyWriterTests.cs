@@ -130,12 +130,13 @@ public class SaToLegacyWriterTests
             var result = new SaToLegacyConversionService().Convert(BansheeDff, outDir, SultanYft, "car-2door", null, report);
             var summary = YftGeometryChecks.ReadChildGeometrySummary(result.YftPath, report);
 
-            // The physics children (wheels, hubs) keep template geometry; their shader
-            // ids must resolve in the replaced shader set. A stale id nulls the shader
-            // and crashes CodeWalker/the game (verified M5).
-            Assert.True(summary.ChildGeometryCount > 0, "expected the template's child drawables to have geometry");
-            Assert.True(summary.ChildMaxShaderId < summary.ShaderCount,
-                $"child shader id {summary.ChildMaxShaderId} >= shader count {summary.ShaderCount}");
+            // The template's physics children (sultan wheels/hubs) are emptied: they
+            // would render stock wheels under the SA wheels. Any geometry that does
+            // remain must resolve its shader id (a stale id nulls the shader and
+            // crashes CodeWalker/the game — verified M5).
+            Assert.True(summary.ChildGeometryCount == 0
+                || summary.ChildMaxShaderId < summary.ShaderCount,
+                $"child geometry {summary.ChildGeometryCount} with max shader id {summary.ChildMaxShaderId} >= shader count {summary.ShaderCount}");
         }
         finally
         {
