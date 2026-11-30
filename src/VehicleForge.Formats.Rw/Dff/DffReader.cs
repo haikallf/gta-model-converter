@@ -65,6 +65,9 @@ public sealed class DffReader : IVehicleReader
             }
         }
 
+        // SA vehicles carry one wheel template mesh; clone it onto the empty wheel dummies.
+        InstantiateWheelTemplates(vehicle, path, report);
+
         return vehicle;
     }
 
@@ -581,6 +584,77 @@ public sealed class DffReader : IVehicleReader
             Source = mesh.Source,
         };
         part.Meshes.Add(newMesh);
+    }
+
+    /// <summary>
+    /// SA vehicle DFFs carry a single "wheel" template mesh (bound to one wheel frame,
+    /// e.g. wheel_rf); the game clones it onto every wheel dummy at load (verified M1:
+    /// only wheel_rf has an atomic; wheel_lf/lb/rb dummies exist empty). This
+    /// instantiates the template onto the remaining wheel dummies, mirroring X on the
+    /// left side (SA wheels are mirrored, not rotated).
+    /// </summary>
+    private static void InstantiateWheelTemplates(Vehicle vehicle, string path, Report report)
+    {
+        // The template: any part whose frame is a wheel (not a dummy) and has a mesh.
+        var template = vehicle.Parts.FirstOrDefault(p =>
+            p.Meshes.Count > 0 && p.SemanticTag is SemanticTag.WheelFrontLeft or SemanticTag.WheelFrontRight
+                or SemanticTag.WheelRearLeft or SemanticTag.WheelRearRight);
+
+        if (template is null)
+        {
+            return; // no wheel template in this clump (e.g. not a vehicle)
+        }
+
+        foreach (var part in vehicle.Parts)
+        {
+            if (part.Meshes.Count > 0 || part.SemanticTag is not (SemanticTag.WheelFrontLeft or SemanticTag.WheelFrontRight
+                or SemanticTag.WheelRearLeft or SemanticTag.WheelRearRight))
+            {
+                continue;
+            }
+
+            // An empty wheel part: clone the template mesh. Parts are 1:1 with frames, so
+            // the part's own bone index places it at the right dummy.
+            var isLeft = part.SemanticTag is SemanticTag.WheelFrontLeft or SemanticTag.WheelRearLeft;
+            foreach (var source in template.Meshes)
+            {
+                var mirrored = new Mesh
+                {
+                    Name = $"{part.Name}/{source.Name}",
+                    Positions = isLeft
+                        ? source.Positions.Select(p => new Vector3(-p.X, p.Y, p.Z)).ToList()
+                        : source.Positions,
+                    Indices = isLeft
+                        ? MirrorIndices(source.Indices)
+                        : source.Indices,
+                    Normals = isLeft
+                        ? source.Normals?.Select(n => new Vector3(-n.X, n.Y, n.Z)).ToList()
+                        : source.Normals,
+                    UV0 = source.UV0,
+                    UV1 = source.UV1,
+                    Colors = source.Colors,
+                    MaterialIndex = source.MaterialIndex,
+                    Source = source.Source,
+                };
+                part.Meshes.Add(mirrored);
+            }
+
+            report.Info("VF-DFF-810", $"Instantiated wheel template '{template.Name}' onto '{part.Name}' (mirrored: {isLeft}).", path);
+        }
+    }
+
+    /// <summary>Flips triangle winding after an X mirror so faces stay outward.</summary>
+    private static List<int> MirrorIndices(List<int> indices)
+    {
+        var result = new List<int>(indices.Count);
+        for (var i = 0; i + 2 < indices.Count; i += 3)
+        {
+            result.Add(indices[i]);
+            result.Add(indices[i + 2]);
+            result.Add(indices[i + 1]);
+        }
+
+        return result;
     }
 
     // ---- unknown chunk reporting ----
