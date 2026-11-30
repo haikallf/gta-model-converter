@@ -65,8 +65,6 @@ public sealed class DffReader : IVehicleReader
             }
         }
 
-        // SA vehicles carry one wheel template mesh; clone it onto the empty wheel dummies.
-        InstantiateWheelTemplates(vehicle, path, report);
 
         // Different SA exporters write vertex components in different orders (verified:
         // stock SA DFFs are in frame space; one real mod needed a cyclic permutation).
@@ -496,13 +494,12 @@ public sealed class DffReader : IVehicleReader
         }
 
         var s = structChunk.Content;
-        // Material struct (verified, 28 bytes): flags(4), unused(4), colour RGBA(4) at
-        // offset 8, unused(4), ambient f32, specular f32, diffuse f32.
-        // SA stores colours as ABGR-ish bytes; alpha 0 means "fully opaque" there,
-        // but would make the surface invisible in glTF, so treat 0 as opaque.
-        var sourceColor = s.Length >= 12
-            ? new Vector4(s[8] / 255f, s[9] / 255f, s[10] / 255f, s[11] == 0 ? 1f : s[11] / 255f)
+        // Material struct (28 bytes): flags(4), colour RGBA(4) at offset 4, unused(4),
+        // isTextured(4), ambient f32, specular f32, diffuse f32.
+        var sourceColor = s.Length >= 8
+            ? new Vector4(s[4] / 255f, s[5] / 255f, s[6] / 255f, s[7] / 255f)
             : Vector4.One;
+        var (role, paintChannel) = ClassifyMarkerColor(s.Length >= 8 ? (s[4], s[5], s[6]) : ((byte)255, (byte)255, (byte)255));
 
         var materialName = "material";
         var textureName = (string?)null;
@@ -550,8 +547,14 @@ public sealed class DffReader : IVehicleReader
         {
             Name = uniqueName,
             BaseColor = sourceColor,
+            Role = role,
+            PaintChannel = paintChannel,
             Source = new SourceInfo(path, uniqueName),
         };
+        if (sourceColor.W < 0.99f)
+        {
+            irMaterial.Flags |= MaterialFlags.AlphaBlend;
+        }
         if (textureName is not null)
         {
             irMaterial.Textures.Diffuse = textureName;
@@ -559,6 +562,18 @@ public sealed class DffReader : IVehicleReader
 
         return vehicle.AddMaterial(irMaterial);
     }
+
+    /// <summary>
+    /// SA marks paint and light materials with reserved colours that the game replaces at
+    /// runtime: (60,255,0) primary, (255,0,175) secondary, and four light colours.
+    /// </summary>
+    private static (MaterialRole Role, PaintChannel Channel) ClassifyMarkerColor((byte R, byte G, byte B) c) => c switch
+    {
+        (60, 255, 0) => (MaterialRole.PaintPrimary, PaintChannel.Primary),
+        (255, 0, 175) => (MaterialRole.PaintSecondary, PaintChannel.Secondary),
+        (255, 175, 0) or (0, 255, 200) or (185, 255, 0) or (255, 60, 0) => (MaterialRole.Light, PaintChannel.None),
+        _ => (MaterialRole.Generic, PaintChannel.None),
+    };
 
     private string? ReadTexture(ChunkParser.ParsedChunk texture, List<string> textureNames, string path, Report report)
     {
@@ -638,77 +653,6 @@ public sealed class DffReader : IVehicleReader
             };
             part.Meshes.Add(newMesh);
         }
-    }
-
-    /// <summary>
-    /// SA vehicle DFFs carry a single "wheel" template mesh (bound to one wheel frame,
-    /// e.g. wheel_rf); the game clones it onto every wheel dummy at load (verified M1:
-    /// only wheel_rf has an atomic; wheel_lf/lb/rb dummies exist empty). This
-    /// instantiates the template onto the remaining wheel dummies, mirroring X on the
-    /// left side (SA wheels are mirrored, not rotated).
-    /// </summary>
-    private static void InstantiateWheelTemplates(Vehicle vehicle, string path, Report report)
-    {
-        // The template: any part whose frame is a wheel (not a dummy) and has a mesh.
-        var template = vehicle.Parts.FirstOrDefault(p =>
-            p.Meshes.Count > 0 && p.SemanticTag is SemanticTag.WheelFrontLeft or SemanticTag.WheelFrontRight
-                or SemanticTag.WheelRearLeft or SemanticTag.WheelRearRight);
-
-        if (template is null)
-        {
-            return; // no wheel template in this clump (e.g. not a vehicle)
-        }
-
-        foreach (var part in vehicle.Parts)
-        {
-            if (part.Meshes.Count > 0 || part.SemanticTag is not (SemanticTag.WheelFrontLeft or SemanticTag.WheelFrontRight
-                or SemanticTag.WheelRearLeft or SemanticTag.WheelRearRight))
-            {
-                continue;
-            }
-
-            // An empty wheel part: clone the template mesh. Parts are 1:1 with frames, so
-            // the part's own bone index places it at the right dummy.
-            var isLeft = part.SemanticTag is SemanticTag.WheelFrontLeft or SemanticTag.WheelRearLeft;
-            foreach (var source in template.Meshes)
-            {
-                var mirrored = new Mesh
-                {
-                    Name = $"{part.Name}/{source.Name}",
-                    Positions = isLeft
-                        ? source.Positions.Select(p => new Vector3(-p.X, p.Y, p.Z)).ToList()
-                        : source.Positions,
-                    Indices = isLeft
-                        ? MirrorIndices(source.Indices)
-                        : source.Indices,
-                    Normals = isLeft
-                        ? source.Normals?.Select(n => new Vector3(-n.X, n.Y, n.Z)).ToList()
-                        : source.Normals,
-                    UV0 = source.UV0,
-                    UV1 = source.UV1,
-                    Colors = source.Colors,
-                    MaterialIndex = source.MaterialIndex,
-                    Source = source.Source,
-                };
-                part.Meshes.Add(mirrored);
-            }
-
-            report.Info("VF-DFF-810", $"Instantiated wheel template '{template.Name}' onto '{part.Name}' (mirrored: {isLeft}).", path);
-        }
-    }
-
-    /// <summary>Flips triangle winding after an X mirror so faces stay outward.</summary>
-    private static List<int> MirrorIndices(List<int> indices)
-    {
-        var result = new List<int>(indices.Count);
-        for (var i = 0; i + 2 < indices.Count; i += 3)
-        {
-            result.Add(indices[i]);
-            result.Add(indices[i + 2]);
-            result.Add(indices[i + 1]);
-        }
-
-        return result;
     }
 
     /// <summary>

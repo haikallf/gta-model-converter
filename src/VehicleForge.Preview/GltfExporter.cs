@@ -53,15 +53,21 @@ public sealed class GltfExporter
             .ToArray();
 
         // Meshes per part, bound to their bone node.
+        var previewWheels = BuildPreviewWheels(vehicle, report);
         foreach (var part in vehicle.Parts)
         {
-            if (part.Meshes.Count == 0) continue;
+            var partMeshes = previewWheels.TryGetValue(part, out var wheelMeshes) ? wheelMeshes : part.Meshes;
+            if (partMeshes.Count == 0) continue;
+
+            // SA ships damaged and low-detail variants overlapping the intact parts;
+            // the game shows only one at a time, so the preview exports the intact LOD0 set.
+            if (part.State == PartState.Damaged || Core.Mapping.FrameNameMap.IsLowDetail(part.Name)) continue;
 
             var node = part.BoneIndex >= 0 && part.BoneIndex < nodeBuilders.Length
                 ? nodeBuilders[part.BoneIndex]
                 : null;
 
-            foreach (var mesh in part.Meshes)
+            foreach (var mesh in partMeshes)
             {
                 var meshBuilder = BuildMesh(mesh, materialBuilders, report);
                 if (node is not null)
@@ -82,6 +88,72 @@ public sealed class GltfExporter
         model.SaveGLB(outputPath);
         report.Info("VF-GLTF-100", $"Exported glTF to '{outputPath}'.");
         return outputPath;
+    }
+
+    private static readonly SemanticTag[] WheelCorners =
+    [
+        SemanticTag.WheelFrontLeft, SemanticTag.WheelFrontRight,
+        SemanticTag.WheelRearLeft, SemanticTag.WheelRearRight,
+    ];
+
+    /// <summary>
+    /// Preview only; the IR stays as in the file. Stock SA DFFs hold one wheel mesh on the
+    /// generic "wheel" frame and empty wheel dummies, and the game clones the wheel onto each
+    /// dummy at load. To show that in the GLB, returns per-part mesh lists for the empty wheel
+    /// dummies (mirrored on the left) and an empty list for the template so it is not drawn
+    /// at its own frame. Parts that already carry a wheel mesh are left alone.
+    /// </summary>
+    private static Dictionary<Part, List<Core.Ir.Mesh>> BuildPreviewWheels(Vehicle vehicle, Report report)
+    {
+        var result = new Dictionary<Part, List<Core.Ir.Mesh>>();
+        var template = vehicle.Parts.FirstOrDefault(p => p.SemanticTag == SemanticTag.Wheel && p.Meshes.Count > 0);
+        if (template is null)
+        {
+            return result;
+        }
+
+        foreach (var part in vehicle.Parts)
+        {
+            if (part.Meshes.Count > 0 || !WheelCorners.Contains(part.SemanticTag))
+            {
+                continue;
+            }
+
+            var isLeft = part.SemanticTag is SemanticTag.WheelFrontLeft or SemanticTag.WheelRearLeft;
+            result[part] = template.Meshes.Select(source => new Core.Ir.Mesh
+            {
+                Name = $"{part.Name}/{source.Name}",
+                Positions = isLeft ? source.Positions.Select(p => new Vector3(-p.X, p.Y, p.Z)).ToList() : source.Positions,
+                Indices = isLeft ? FlipWinding(source.Indices) : source.Indices,
+                Normals = isLeft ? source.Normals?.Select(n => new Vector3(-n.X, n.Y, n.Z)).ToList() : source.Normals,
+                UV0 = source.UV0,
+                UV1 = source.UV1,
+                Colors = source.Colors,
+                MaterialIndex = source.MaterialIndex,
+                Source = source.Source,
+            }).ToList();
+        }
+
+        if (result.Count > 0)
+        {
+            result[template] = [];
+            report.Info("VF-GLTF-110", $"Preview: placed wheel template '{template.Name}' on {result.Count - 1} wheel dummies.");
+        }
+
+        return result;
+    }
+
+    private static List<int> FlipWinding(List<int> indices)
+    {
+        var flipped = new List<int>(indices.Count);
+        for (var i = 0; i + 2 < indices.Count; i += 3)
+        {
+            flipped.Add(indices[i]);
+            flipped.Add(indices[i + 2]);
+            flipped.Add(indices[i + 1]);
+        }
+
+        return flipped;
     }
 
     private static MeshBuilder<MaterialBuilder, VertexPositionNormal, VertexTexture1, VertexEmpty> BuildMesh(Core.Ir.Mesh mesh, MaterialBuilder[] materials, Report report)
@@ -179,12 +251,33 @@ public sealed class GltfExporter
         return normals;
     }
 
+    /// <summary>
+    /// Preview tint for SA marker-colour materials, whose real colour is chosen by the game
+    /// at runtime (paint from carcols, lights from the light state). Null for ordinary materials.
+    /// </summary>
+    private static Vector4? MarkerPreviewColor(Core.Ir.Material material)
+    {
+        switch (material.Role)
+        {
+            case MaterialRole.PaintPrimary:
+            case MaterialRole.PaintSecondary:
+                return Vector4.One;
+            case MaterialRole.Light:
+                var c = material.BaseColor;
+                var isRear = c.X > 0.5f && c.Y < 0.3f || c.X is > 0.7f and < 0.75f;
+                return isRear ? new Vector4(0.8f, 0.05f, 0.05f, 1f) : new Vector4(1f, 0.96f, 0.82f, 1f);
+            default:
+                return null;
+        }
+    }
+
     private static MaterialBuilder CreateMaterial(Core.Ir.Material material, Vehicle vehicle, Report report)
     {
         var builder = new MaterialBuilder(material.Name)
             .WithMetallicRoughnessShader();
 
         var baseColor = material.BaseColor;
+        var marker = MarkerPreviewColor(material);
         var channel = builder.UseChannel(KnownChannel.BaseColor);
 
         if (material.Textures.Diffuse is { } diffuseName)
@@ -200,10 +293,10 @@ public sealed class GltfExporter
                         texture.Name + ".png");
                     channel.UseTexture().WithPrimaryImage(image);
 
-                    // glTF multiplies baseColorFactor with the texture. SA material colours
-                    // are shader-side tints (often near-black), so keep the factor white
-                    // for textured materials and use the colour only for untextured ones.
-                    channel.Parameters.CombinedVector = Vector4.One;
+                    // glTF multiplies baseColorFactor with the texture. Ordinary SA colours
+                    // are tints, so keep the factor white (plus alpha); marker materials get
+                    // their preview tint.
+                    channel.Parameters.CombinedVector = marker ?? new Vector4(1, 1, 1, baseColor.W);
                 }
                 catch (Exception ex)
                 {
@@ -219,7 +312,7 @@ public sealed class GltfExporter
         }
         else
         {
-            channel.Parameters.CombinedVector = new Vector4(baseColor.X, baseColor.Y, baseColor.Z, baseColor.W);
+            channel.Parameters.CombinedVector = marker ?? new Vector4(baseColor.X, baseColor.Y, baseColor.Z, baseColor.W);
         }
 
         if (material.Flags.HasFlag(MaterialFlags.DoubleSided))

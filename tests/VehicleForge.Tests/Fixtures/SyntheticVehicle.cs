@@ -350,6 +350,7 @@ public static class SyntheticVehicle
         ms.WriteByte(1); // mips
         ms.WriteByte(4); // raster type
         ms.WriteByte(0); // compression
+        WriteUint(ms, (uint)rgba.Length); // data size of the top-level mip
         ms.Write(rgba);
         var bytes = ms.ToArray();
 

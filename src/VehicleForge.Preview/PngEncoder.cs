@@ -63,7 +63,7 @@ public static class PngEncoder
     private static byte[] Deflate(byte[] raw)
     {
         using var compressed = new MemoryStream();
-        using (var deflate = new DeflateStream(compressed, CompressionLevel.Optimal, leaveOpen: true))
+        using (var deflate = new ZLibStream(compressed, CompressionLevel.Optimal, leaveOpen: true))
         {
             deflate.Write(raw);
         }

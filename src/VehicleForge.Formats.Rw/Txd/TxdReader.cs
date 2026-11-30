@@ -75,12 +75,13 @@ public sealed class TxdReader
             return null;
         }
 
-        if (format is RwRasterFormat.Palette8 or RwRasterFormat.Palette4)
+        // Palettised rasters carry the palette (1024 or 128 bytes) at 0x58, then a u32 data
+        // size, then the indices; the decoder receives the palette offset. Other formats
+        // have the u32 data size at 0x58 and the top-level mip data at 0x5C.
+        if (format is not (RwRasterFormat.Palette8 or RwRasterFormat.Palette4))
         {
-            // Palettised rasters carry the palette (1024 or 128 bytes) before the pixels.
-            pixelOffset += format == RwRasterFormat.Palette8 ? 1024 : 128;
+            pixelOffset += 4;
         }
-
         var pixels = DecodeTexture.Decode(format.Value, raster, pixelOffset, width, height, report, name);
         if (pixels is null)
         {
@@ -311,12 +312,10 @@ public static class DecodeTexture
     {
         // Header: rasterFormat u32, depth u16, levels u16, w u16, h u16, then palette (256*4 bytes),
         // then indices. Palette entries are BGRA.
-        var paletteOffset = offset + 4 + 2 + 2 + 2 + 2; // skip w/h header at current offset basis
-        // NOTE: offset passed here points at the pixel data, but palettised textures carry the palette
-        // right after the size header. Caller passes headerOffset+12 as pixelOffset, which for palettes
-        // is the palette position. We adjust: palette is first, then indices.
-        var palette = data.AsSpan(paletteOffset, 1024);
-        var indexOffset = paletteOffset + 1024;
+        var paletteOffset = offset;
+        var paletteBytes = bits == 8 ? 1024 : 128;
+        var palette = data.AsSpan(paletteOffset, paletteBytes);
+        var indexOffset = paletteOffset + paletteBytes + 4; // +4: u32 data size before the indices
         var result = new byte[width * height * 4];
         var pixelsPerByte = 8 / bits;
         for (var i = 0; i < width * height; i++)
@@ -374,6 +373,7 @@ public static class BcDecoder
 
                 var block = data.AsSpan(blockOffset, blockBytes);
                 byte[] alpha = new byte[16];
+                Array.Fill(alpha, (byte)255);
                 var colorOffset = 0;
 
                 if (explicitAlpha)
