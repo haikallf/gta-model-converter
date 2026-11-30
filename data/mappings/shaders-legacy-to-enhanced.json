@@ -1,0 +1,6 @@
+{
+  "$comment": "Own overrides for the Legacy -> Enhanced shader remap. CodeWalker's ShadersGen9Conversion.xml is the authoritative table (248 shaders); this file only holds shaders that CodeWalker does not map, so the conversion does not silently drop them. Format: legacyShaderName -> enhanced shader file name. Key 'notes' explains the reason.",
+  "version": 1,
+  "notes": "Empty so far: every shader of the stock vehicles tested (sultan) is covered by CodeWalker's table. Add entries here when a vehicle shader is reported as unmapped (VF-ENH-300).",
+  "overrides": {}
+}

@@ -1,4 +1,5 @@
 using System.CommandLine;
+using System.Text;
 using System.Text.Json;
 using VehicleForge.Core;
 using VehicleForge.Core.Ir;
@@ -81,9 +82,49 @@ public static class Program
         roundtripCommand.SetHandler((file, outDir, reportPath, verbose) =>
             RunRoundtrip(file, outDir, reportPath, verbose), roundtripFileArg, roundtripOutOption, reportOption, verboseOption);
 
+        // convert (Legacy -> Enhanced)
+        var convertCommand = new Command("convert", "Convert a GTA V Legacy vehicle to the Enhanced (Gen9) format");
+        var convertFileArg = new Argument<string>("file", "Path to a Legacy .yft file");
+        var convertToOption = new Option<string>("--to", "Target format (enhanced)");
+        var convertModeOption = new Option<string>("--mode", "Output mode (replace)");
+        var convertTargetOption = new Option<string?>("--target", "Stock vehicle name to replace (replace mode)");
+        var convertOutOption = new Option<string>("--out", "Output directory");
+        convertCommand.AddArgument(convertFileArg);
+        convertCommand.AddOption(convertToOption);
+        convertCommand.AddOption(convertModeOption);
+        convertCommand.AddOption(convertTargetOption);
+        convertCommand.AddOption(convertOutOption);
+        convertCommand.AddOption(reportOption);
+        convertCommand.AddOption(verboseOption);
+        convertCommand.SetHandler((file, to, mode, target, outDir, reportPath, verbose) =>
+            RunConvert(file, to, mode, target, outDir, reportPath, verbose),
+            convertFileArg, convertToOption, convertModeOption, convertTargetOption, convertOutOption, reportOption, verboseOption);
+
+        // pack (build an Enhanced add-on for the onigiri loader)
+        var packCommand = new Command("pack", "Pack converted Enhanced vehicle files as an add-on for the Enhanced (onigiri) loader");
+        var packYftArg = new Argument<string>("yft", "Path to the converted (Enhanced) .yft file");
+        var packOutOption = new Option<string>("--out", "Output folder for the dlc.rpf (default: <out>/<name>)");
+        var packNameOption = new Option<string>("--name", "Add-on name (default: the file name)");
+        var packModelOption = new Option<string?>("--model", "Model name inside the pack (default: the file name)");
+        var packMetaOption = new Option<string?>("--meta", "Folder with the meta templates (content.xml, setup2.xml, *.meta)");
+        var packRegisterOption = new Option<bool>("--register", "Register the pack in the loader's dlclist.xml");
+        packCommand.AddArgument(packYftArg);
+        packCommand.AddOption(packOutOption);
+        packCommand.AddOption(packNameOption);
+        packCommand.AddOption(packModelOption);
+        packCommand.AddOption(packMetaOption);
+        packCommand.AddOption(packRegisterOption);
+        packCommand.AddOption(reportOption);
+        packCommand.AddOption(verboseOption);
+        packCommand.SetHandler((yft, outDir, name, model, metaDir, register, reportPath, verbose) =>
+            RunPack(yft, outDir, name, model, metaDir, register, reportPath, verbose),
+            packYftArg, packOutOption, packNameOption, packModelOption, packMetaOption, packRegisterOption, reportOption, verboseOption);
+
         root.AddCommand(inspectCommand);
         root.AddCommand(previewCommand);
         root.AddCommand(roundtripCommand);
+        root.AddCommand(convertCommand);
+        root.AddCommand(packCommand);
         root.AddCommand(doctorCommand);
         root.AddCommand(configCommand);
 
@@ -252,6 +293,194 @@ public static class Program
         if (texturesLoaded == 0)
         {
             report.Warn("VF-TXD-300", $"Texture dictionary not found at '{txdPath}'; preview will have no textures.");
+        }
+    }
+
+    private static int RunPack(
+        string yftPath, string? outDir, string? packName, string? modelName,
+        string? metaDir, bool register, string? reportPath, bool verbose)
+    {
+        var report = new Report();
+        try
+        {
+            if (!File.Exists(yftPath))
+            {
+                throw new FileNotFoundException($"Input file not found: '{yftPath}'");
+            }
+
+            if (!yftPath.EndsWith(".yft", StringComparison.OrdinalIgnoreCase))
+            {
+                Console.Error.WriteLine("error: pack takes a .yft file (already converted to Enhanced).");
+                return 1;
+            }
+
+            packName ??= Path.GetFileNameWithoutExtension(yftPath);
+            modelName ??= packName;
+            outDir ??= Path.Combine(Directory.GetCurrentDirectory(), packName);
+
+            // The meta templates: content.xml, setup2.xml and the common\data metas.
+            var metas = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
+            byte[]? contentXml = null;
+            byte[]? setup2Xml = null;
+
+            if (metaDir is not null && Directory.Exists(metaDir))
+            {
+                foreach (var file in Directory.GetFiles(metaDir))
+                {
+                    var name = Path.GetFileName(file);
+                    switch (name.ToLowerInvariant())
+                    {
+                        case "content.xml":
+                            contentXml = File.ReadAllBytes(file);
+                            break;
+                        case "setup2.xml":
+                            setup2Xml = File.ReadAllBytes(file);
+                            break;
+                        default:
+                            metas[name] = File.ReadAllBytes(file);
+                            break;
+                    }
+                }
+            }
+            else
+            {
+                report.Warn("VF-PKG-120",
+                    "No meta templates were given (--meta <folder>); content.xml and setup2.xml are generated, " +
+                    "but vehicles.meta and handling.meta must be supplied or the game will not spawn the vehicle.");
+            }
+
+            // content.xml / setup2.xml are generated for the pack name when they
+            // were not supplied as templates.
+            contentXml ??= Encoding.UTF8.GetBytes(AddonTemplate.BuildContentXml(packName, metas.Keys));
+            setup2Xml ??= Encoding.UTF8.GetBytes(AddonTemplate.BuildSetup2Xml(packName));
+
+            var vehicleFiles = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase)
+            {
+                [modelName + ".yft"] = File.ReadAllBytes(yftPath),
+            };
+
+            var ytdPath = Path.ChangeExtension(yftPath, ".ytd");
+            if (File.Exists(ytdPath))
+            {
+                vehicleFiles[modelName + ".ytd"] = File.ReadAllBytes(ytdPath);
+            }
+
+            var packer = new EnhancedAddonPacker(metas, contentXml, setup2Xml);
+            var dlcPath = Path.Combine(outDir, packName, "dlc.rpf");
+            var result = packer.Pack(dlcPath, packName, modelName, vehicleFiles, report);
+
+            Console.Out.WriteLine($"packed:   {result.DlcRpfPath}");
+            foreach (var entry in result.Contents)
+            {
+                Console.Out.WriteLine($"  {entry}");
+            }
+
+            if (register)
+            {
+                var settings = Settings.Load();
+                var enhanced = settings.EnhancedPath;
+                if (string.IsNullOrWhiteSpace(enhanced))
+                {
+                    Console.Error.WriteLine("note: no Enhanced install configured; register the pack by hand in onigiri\\common\\data\\dlclist.xml");
+                }
+                else
+                {
+                    var list = Path.Combine(enhanced, "onigiri", "common", "data", "dlclist.xml");
+                    var updated = EnhancedAddonPacker.RegisterInDlcList(list, packName, report);
+                    Console.Out.WriteLine(updated
+                        ? $"register: added to '{list}'"
+                        : $"register: '{list}' not changed (already registered or not found)");
+                }
+            }
+
+            WriteReport(reportPath, report);
+            return report.HasErrors ? 2 : 0;
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"error: {ex.Message}");
+            if (verbose)
+            {
+                Console.Error.WriteLine(ex);
+            }
+
+            return 1;
+        }
+    }
+
+    private static int RunConvert(
+        string file, string to, string mode, string? target, string outDir, string? reportPath, bool verbose)
+    {
+        var report = new Report();
+        try
+        {
+            if (!string.Equals(to, "enhanced", StringComparison.OrdinalIgnoreCase))
+            {
+                Console.Error.WriteLine($"error: --to '{to}' is not supported yet (only 'enhanced').");
+                return 1;
+            }
+
+            if (!string.Equals(mode, "replace", StringComparison.OrdinalIgnoreCase))
+            {
+                Console.Error.WriteLine($"error: --mode '{mode}' is not supported yet (only 'replace'; addon packing is M6).");
+                return 1;
+            }
+
+            if (!File.Exists(file))
+            {
+                throw new FileNotFoundException($"Input file not found: '{file}'");
+            }
+
+            if (!file.EndsWith(".yft", StringComparison.OrdinalIgnoreCase))
+            {
+                Console.Error.WriteLine("error: convert takes a Legacy .yft file.");
+                return 1;
+            }
+
+            if (string.IsNullOrWhiteSpace(outDir))
+            {
+                Console.Error.WriteLine("error: --out <dir> is required.");
+                return 1;
+            }
+
+            var service = new EnhancedConversionService();
+            var result = service.Convert(file, outDir, report, verbose);
+
+            Console.Out.WriteLine($"converted: {result.YftPath}");
+            if (result.YtdPath is not null)
+            {
+                Console.Out.WriteLine($"converted: {result.YtdPath}");
+            }
+
+            Console.Out.WriteLine($"versions:  legacy {result.LegacyYftVersion} -> enhanced {result.EnhancedYftVersion}");
+            Console.Out.WriteLine($"compare:   {result.Comparison.PassCount} checks passed, {result.Comparison.FailCount} failed");
+            foreach (var failure in result.Comparison.Failures)
+            {
+                Console.Out.WriteLine($"  FAIL {failure}");
+            }
+
+            foreach (var line in result.LogLines)
+            {
+                Console.Out.WriteLine($"  cw: {line}");
+            }
+
+            if (target is { Length: > 0 })
+            {
+                Console.Out.WriteLine($"note:     replace target '{target}' recorded; installing into the game folder is M6 (packaging).");
+            }
+
+            WriteReport(reportPath, report);
+            return result.Comparison.IsClean && !report.HasErrors ? 0 : 2;
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"error: {ex.Message}");
+            if (verbose)
+            {
+                Console.Error.WriteLine(ex);
+            }
+
+            return 1;
         }
     }
 
@@ -478,3 +707,4 @@ public static class Program
         File.WriteAllText(reportPath, ReportFormat.ToJson(report));
     }
 }
+

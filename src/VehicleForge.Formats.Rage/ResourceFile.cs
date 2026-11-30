@@ -36,6 +36,30 @@ internal static class ResourceFile
         };
         return (legacy, fileBytes);
     }
+
+    /// <summary>
+    /// Reads a resource file and reports the resource version, so the caller can
+    /// decide whether it is Legacy or Enhanced (versions: yft 162/171, ytd 13/5).
+    /// </summary>
+    public static (RpfResourceFileEntry Entry, byte[] Data, int? Version) ReadVersioned(
+        byte[] fileBytes, int legacyVersion)
+    {
+        var (entry, data) = Read(fileBytes, legacyVersion);
+        int? version = null;
+
+        if (fileBytes.Length >= 8 && fileBytes.AsSpan(0, 4).SequenceEqual("RSC7"u8))
+        {
+            version = BitConverter.ToInt32(fileBytes, 4);
+        }
+        else
+        {
+            // The headerless flavour carries no version; the caller knows which
+            // format it asked for.
+            version = legacyVersion;
+        }
+
+        return (entry, data, version);
+    }
 }
 #else
 namespace VehicleForge.Formats.Rage;

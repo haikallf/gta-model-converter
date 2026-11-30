@@ -36,10 +36,27 @@ public sealed class YftReader : IVehicleReader
         };
 
         var fileBytes = File.ReadAllBytes(path);
-        var (entry, data) = ResourceFile.Read(fileBytes, LegacyVersion);
+        var (entry, data, version) = ResourceFile.ReadVersioned(fileBytes, LegacyVersion);
+
+        // Enhanced resources (yft 171) must be read with the Gen9 reader enabled;
+        // the flag is global in CodeWalker, so it is set and restored around the load.
+        var isEnhanced = version == EnhancedConverter.EnhancedYftVersion;
+        var previousGen9 = ReadGen9Flag();
+        if (isEnhanced)
+        {
+            SetGen9Flag(true);
+        }
 
         var yft = new YftFile();
-        yft.Load(data, entry);
+        try
+        {
+            yft.Load(data, entry);
+        }
+        finally
+        {
+            SetGen9Flag(previousGen9);
+        }
+
         if (yft.Fragment is null)
         {
             report.Error("VF-YFT-100", $"'{path}' is not a fragment resource (no Fragment object).", path);
@@ -48,7 +65,8 @@ public sealed class YftReader : IVehicleReader
 
         vehicle.Extras["rage"] = new RageExtras
         {
-            ResourceVersion = entry.Version,
+            ResourceVersion = version ?? entry.Version,
+            IsEnhanced = isEnhanced,
             FragmentName = yft.Fragment.Name,
             HasVehicleGlass = yft.Fragment.VehicleGlassWindows?.ItemCount > 0,
             HasCloth = yft.Fragment.DrawableCloth is not null,
@@ -99,6 +117,24 @@ public sealed class YftReader : IVehicleReader
             vehicle.Extras["rage.boneOrder"] = ReorderParentsFirst(vehicle);
             report.Info("VF-YFT-201", "Skeleton reordered parents-first for the IR; the original order is kept in Extras for the writer.", path);
         }
+    }
+
+    /// <summary>Reads CodeWalker's global Gen9 flag (absent in builds without Gen9 support).</summary>
+    internal static bool ReadGen9Flag()
+    {
+#if RAGE_GEN9
+        return RpfManager.IsGen9;
+#else
+        return false;
+#endif
+    }
+
+    /// <summary>Sets CodeWalker's global Gen9 flag (no-op in builds without Gen9 support).</summary>
+    internal static void SetGen9Flag(bool value)
+    {
+#if RAGE_GEN9
+        RpfManager.IsGen9 = value;
+#endif
     }
 
     private static Matrix4x4 ComposeLocal(CodeWalker.GameFiles.Bone bone)
@@ -535,6 +571,9 @@ public sealed class YftReader : IVehicleReader
 public sealed record RageExtras
 {
     public int ResourceVersion { get; init; }
+
+    /// <summary>True when the file was in the Enhanced (Gen9) format.</summary>
+    public bool IsEnhanced { get; init; }
 
     public string? FragmentName { get; init; }
 

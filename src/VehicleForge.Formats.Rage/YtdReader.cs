@@ -26,10 +26,26 @@ public sealed class YtdReader
         CodeWalkerRuntime.EnsureLoaded(report);
 
         var fileBytes = File.ReadAllBytes(path);
-        var (entry, data) = ResourceFile.Read(fileBytes, LegacyVersion);
+        var (entry, data, version) = ResourceFile.ReadVersioned(fileBytes, LegacyVersion);
+
+        // Enhanced YTDs (version 5) are read with the Gen9 reader enabled.
+        var isEnhanced = version == EnhancedConverter.EnhancedYtdVersion;
+        var previousGen9 = YftReader.ReadGen9Flag();
+        if (isEnhanced)
+        {
+            YftReader.SetGen9Flag(true);
+        }
 
         var ytd = new YtdFile();
-        ytd.Load(data, entry);
+        try
+        {
+            ytd.Load(data, entry);
+        }
+        finally
+        {
+            YftReader.SetGen9Flag(previousGen9);
+        }
+
         if (ytd.TextureDict is null)
         {
             report.Error("VF-YTD-100", $"'{path}' is not a texture dictionary resource.", path);
@@ -37,6 +53,8 @@ public sealed class YtdReader
         }
 
         LastDictionary = ytd.TextureDict;
+        LastVersion = version ?? entry.Version;
+        LastIsEnhanced = isEnhanced;
 
         var textures = new List<IrTexture>();
         var items = ytd.TextureDict.Textures?.data_items ?? [];
@@ -56,6 +74,12 @@ public sealed class YtdReader
 
     /// <summary>Parsed dictionary from the last Read (internal: pass-through payload).</summary>
     internal TextureDictionary LastDictionary { get; private set; } = new();
+
+    /// <summary>Resource version of the last Read (13 legacy, 5 enhanced).</summary>
+    public int LastVersion { get; private set; }
+
+    /// <summary>True when the last Read file was in the Enhanced (Gen9) format.</summary>
+    public bool LastIsEnhanced { get; private set; }
 
     /// <summary>Reads and also stashes the parsed dictionary on the vehicle for pass-through.</summary>
     public void ReadInto(Vehicle vehicle, string path, Report report)

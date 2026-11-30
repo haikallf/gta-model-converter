@@ -10,16 +10,29 @@
     <CodeWalkerLocalPropsLocation>$(MSBuildThisFileDirectory)CodeWalker.Local.props</CodeWalkerLocalPropsLocation>
   </PropertyGroup>
 
+  <PropertyGroup>
+    <!-- CodeWalkerHasGen9: set to false when the referenced CodeWalker build has no
+         Enhanced (Gen9) support (e.g. the user's binary distro). The Enhanced
+         features then compile out with a clear message. -->
+    <CodeWalkerHasGen9 Condition="'$(CodeWalkerHasGen9)' == ''">true</CodeWalkerHasGen9>
+  </PropertyGroup>
+
   <Import Project="CodeWalker.Local.props" Condition="Exists('CodeWalker.Local.props')" />
 
-  <!-- Bake the local distro folder into the source so the runtime can find the
-       DLL when the user has not configured a CodeWalker path in settings yet. -->
+  <PropertyGroup>
+    <DefineConstants Condition="'$(CodeWalkerHasGen9)' == 'true'">$(DefineConstants);RAGE_GEN9</DefineConstants>
+  </PropertyGroup>
+
+  <!-- Bake the local build folders into the source so the runtime can find the
+       DLL when the user has not configured a CodeWalker path in settings yet.
+       Primary = the Gen9-capable build; fallback = the user's binary distro. -->
   <Target Name="BakeCodeWalkerHome" BeforeTargets="BeforeCompile" Condition="'$(RageSupport)' == 'true'">
     <PropertyGroup>
       <BakedHomeEscaped>$([System.String]::Copy('$(CodeWalkerHome)').Replace('\', '\\'))</BakedHomeEscaped>
+      <BakedFallbackEscaped>$([System.String]::Copy('$(CodeWalkerFallbackHome)').Replace('\', '\\'))</BakedFallbackEscaped>
     </PropertyGroup>
     <WriteLinesToFile File="obj/BakedCodeWalkerHome.g.cs" Overwrite="true"
-      Lines="namespace VehicleForge.Formats.Rage%3B%0Ainternal static class BuildHomeBaked%0A%7B%0A    public const string Value = &quot;$(BakedHomeEscaped)&quot;%3B%0A%7D" />
+      Lines="namespace VehicleForge.Formats.Rage%3B%0Ainternal static class BuildHomeBaked%0A%7B%0A    public const string Value = &quot;$(BakedHomeEscaped)&quot;%3B%0A    public const string FallbackValue = &quot;$(BakedFallbackEscaped)&quot;%3B%0A%7D" />
     <ItemGroup>
       <Compile Include="obj/BakedCodeWalkerHome.g.cs" />
     </ItemGroup>
@@ -39,6 +52,16 @@
       <HintPath>$(CodeWalkerHome)\SharpDX.Mathematics.dll</HintPath>
       <Private>true</Private>
     </Reference>
+  </ItemGroup>
+
+  <!-- CodeWalker.Core's Enhanced conversion needs its data files next to the DLL. -->
+  <ItemGroup Condition="'$(RageSupport)' == 'true'">
+    <None Include="$(CodeWalkerHome)\ShadersGen9Conversion.xml"
+          Condition="Exists('$(CodeWalkerHome)\ShadersGen9Conversion.xml')"
+          CopyToOutputDirectory="PreserveNewest" />
+    <None Include="$(CodeWalkerHome)\strings.txt"
+          Condition="Exists('$(CodeWalkerHome)\strings.txt')"
+          CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
   <ItemGroup>

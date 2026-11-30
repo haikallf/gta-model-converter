@@ -29,11 +29,36 @@ public static class CodeWalkerRuntime
 
     /// <summary>
     /// Resolve CodeWalker.Core.dll: the settings CodeWalkerPath when it points at a
-    /// folder with the DLL, otherwise the distro folder recorded at build time.
+    /// folder with the DLL, otherwise the build-time locations (primary = the
+    /// Gen9-capable source build, fallback = the user's binary distro).
     /// </summary>
     public static string? ResolveDll(Settings? settings = null)
     {
+        foreach (var candidate in ResolveCandidates(settings))
+        {
+            if (File.Exists(candidate))
+            {
+                return candidate;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>All candidate DLL locations, in priority order.</summary>
+    public static IReadOnlyList<string> ResolveCandidates(Settings? settings = null)
+    {
         var candidates = new List<string>();
+
+        // The copy next to the running app: it matches the data files that were
+        // deployed with it (CodeWalker needs ShadersGen9Conversion.xml next to
+        // the DLL for the Enhanced conversion).
+        var appDir = AppContext.BaseDirectory;
+        if (!string.IsNullOrWhiteSpace(appDir))
+        {
+            candidates.Add(Path.Combine(appDir, "CodeWalker.Core.dll"));
+        }
+
         var configured = settings?.CodeWalkerPath;
         if (!string.IsNullOrWhiteSpace(configured))
         {
@@ -41,20 +66,34 @@ public static class CodeWalkerRuntime
             candidates.Add(Path.Combine(configured, "CodeWalker.Core", "bin", "Release", "netstandard2.0", "CodeWalker.Core.dll"));
         }
 
-        // Build-time location of the local distro (CodeWalker.Local.props, uncommitted).
+        // Build-time locations (CodeWalker.Local.props, uncommitted).
         var buildHome = BuildTimeCodeWalkerHome;
         if (!string.IsNullOrWhiteSpace(buildHome))
         {
             candidates.Add(Path.Combine(buildHome, "CodeWalker.Core.dll"));
         }
 
-        return candidates.FirstOrDefault(File.Exists);
+        var fallbackHome = BuildTimeCodeWalkerFallbackHome;
+        if (!string.IsNullOrWhiteSpace(fallbackHome))
+        {
+            candidates.Add(Path.Combine(fallbackHome, "CodeWalker.Core.dll"));
+        }
+
+        return candidates;
     }
 
     /// <summary>Build-time distro folder, baked in by CodeWalker.Local.props.</summary>
     public static string? BuildTimeCodeWalkerHome =>
 #if RAGE_SUPPORT
         BuildHomeBaked.Value;
+#else
+        null;
+#endif
+
+    /// <summary>Build-time fallback folder (binary distro), baked in by CodeWalker.Local.props.</summary>
+    public static string? BuildTimeCodeWalkerFallbackHome =>
+#if RAGE_SUPPORT
+        BuildHomeBaked.FallbackValue;
 #else
         null;
 #endif
@@ -104,7 +143,8 @@ public static class CodeWalkerRuntime
                     return msg2;
                 }
 
-                report?.Info("VF-RAGE-102", $"CodeWalker.Core loaded from '{dll}' (version {version}).");
+                report?.Info("VF-RAGE-102",
+                    $"CodeWalker.Core loaded from '{dll}' (version {version}, Gen9 support: {(HasGen9Support(_assembly) ? "yes" : "no")}).");
                 return null;
             }
             catch (Exception ex)
@@ -119,6 +159,38 @@ public static class CodeWalkerRuntime
     }
 
     /// <summary>
+    /// True when the loaded CodeWalker build can convert Legacy → Enhanced
+    /// (Gen9Converter + RpfManager.IsGen9). The user's binary distro (dev46)
+    /// has neither; only the source build of CodeWalker master does.
+    /// </summary>
+    public static bool HasGen9Support(Assembly? assembly = null)
+    {
+        var asm = assembly ?? _assembly;
+        if (asm is null)
+        {
+            return false;
+        }
+
+        try
+        {
+            if (asm.GetType("CodeWalker.Core.Utils.Gen9Converter") is null)
+            {
+                return false;
+            }
+
+            var rpfManager = asm.GetType("CodeWalker.GameFiles.RpfManager");
+            return rpfManager?.GetProperty("IsGen9", BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic) is not null;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    /// <summary>True when the loaded build can convert Legacy → Enhanced.</summary>
+    public static bool IsGen9Available => HasGen9Support();
+
+    /// <summary>
     /// Load CodeWalker.Core if needed and throw a clear error when it cannot be
     /// loaded (used by the readers/writers; the Doctor's P1 handles the soft case).
     /// </summary>
@@ -128,6 +200,22 @@ public static class CodeWalkerRuntime
         if (error is not null)
         {
             throw new InvalidOperationException(error);
+        }
+    }
+
+    /// <summary>
+    /// Load CodeWalker.Core and require Gen9 support (Enhanced features).
+    /// </summary>
+    public static void EnsureGen9Loaded(Report? report = null)
+    {
+        EnsureLoaded(report);
+        if (!IsGen9Available)
+        {
+            var msg = "The loaded CodeWalker build has no Enhanced (Gen9) support. " +
+                "Point the CodeWalker setting at a build of CodeWalker master (it must contain " +
+                "CodeWalker.Core.Utils.Gen9Converter), or rebuild it from source.";
+            report?.Error("VF-RAGE-104", msg);
+            throw new InvalidOperationException(msg);
         }
     }
 
