@@ -1,0 +1,25 @@
+{
+  "$schema": "vehicleforge-profile-v1",
+  "name": "car-4door",
+  "kind": "car",
+  "description": "Sedan profile (4 doors) - default V skeleton for cars like sultan",
+  "driverSide": "left",
+  "wheels": {
+    "frontLeft": "wheel_lf",
+    "frontRight": "wheel_rf",
+    "rearLeft": "wheel_lr",
+    "rearRight": "wheel_rr"
+  },
+  "requiredBones": ["chassis", "wheel_lf", "wheel_rf", "wheel_lr", "wheel_rr", "chassis_dummy"],
+  "optionalBones": [
+    "door_dside_f", "door_pside_f", "door_dside_r", "door_pside_r",
+    "bonnet", "boot", "bumper_f", "bumper_r", "windscreen", "windscreen_r",
+    "handle_dside_f", "handle_pside_f", "steeringwheel", "seat_dside_f", "seat_pside_f",
+    "exhaust", "engine", "bodyshell", "hub_lf", "hub_rf", "hub_lr", "hub_rr"
+  ],
+  "defaults": {
+    "wheelRadius": 0.35,
+    "bodyBottomZ": 0.25,
+    "seatHeight": 0.55
+  }
+}

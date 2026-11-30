@@ -82,23 +82,41 @@ public static class Program
         roundtripCommand.SetHandler((file, outDir, reportPath, verbose) =>
             RunRoundtrip(file, outDir, reportPath, verbose), roundtripFileArg, roundtripOutOption, reportOption, verboseOption);
 
-        // convert (Legacy -> Enhanced)
-        var convertCommand = new Command("convert", "Convert a GTA V Legacy vehicle to the Enhanced (Gen9) format");
-        var convertFileArg = new Argument<string>("file", "Path to a Legacy .yft file");
-        var convertToOption = new Option<string>("--to", "Target format (enhanced)");
+        // convert (Legacy -> Enhanced, or SA -> Legacy)
+        var convertCommand = new Command("convert", "Convert a vehicle: SA .dff to V Legacy, or Legacy .yft to Enhanced (Gen9)");
+        var convertFileArg = new Argument<string>("file", "Path to a Legacy .yft file or an SA .dff file");
+        var convertToOption = new Option<string>("--to", "Target format (legacy, enhanced)");
         var convertModeOption = new Option<string>("--mode", "Output mode (replace)");
-        var convertTargetOption = new Option<string?>("--target", "Stock vehicle name to replace (replace mode)");
+        var convertTargetOption = new Option<string?>("--target", "Stock vehicle name to replace (replace mode; also the structural template for SA -> Legacy)");
         var convertOutOption = new Option<string>("--out", "Output directory");
+        var convertProfileOption = new Option<string?>("--profile", "Vehicle profile (car-2door, car-4door; SA -> Legacy only)");
+        var convertOverridesOption = new Option<string?>("--overrides", "Per-model frame overrides JSON (SA -> Legacy only)");
+        var convertNameOption = new Option<string?>("--name", "Output file name (SA -> Legacy only)");
         convertCommand.AddArgument(convertFileArg);
         convertCommand.AddOption(convertToOption);
         convertCommand.AddOption(convertModeOption);
         convertCommand.AddOption(convertTargetOption);
         convertCommand.AddOption(convertOutOption);
+        convertCommand.AddOption(convertProfileOption);
+        convertCommand.AddOption(convertOverridesOption);
+        convertCommand.AddOption(convertNameOption);
         convertCommand.AddOption(reportOption);
         convertCommand.AddOption(verboseOption);
-        convertCommand.SetHandler((file, to, mode, target, outDir, reportPath, verbose) =>
-            RunConvert(file, to, mode, target, outDir, reportPath, verbose),
-            convertFileArg, convertToOption, convertModeOption, convertTargetOption, convertOutOption, reportOption, verboseOption);
+        convertCommand.SetHandler(ctx =>
+        {
+            var p = ctx.ParseResult;
+            var file = p.GetValueForArgument(convertFileArg)!;
+            var to = p.GetValueForOption(convertToOption) ?? "enhanced";
+            var mode = p.GetValueForOption(convertModeOption) ?? "replace";
+            var target = p.GetValueForOption(convertTargetOption);
+            var outDir = p.GetValueForOption(convertOutOption) ?? string.Empty;
+            var profile = p.GetValueForOption(convertProfileOption);
+            var overrides = p.GetValueForOption(convertOverridesOption);
+            var name = p.GetValueForOption(convertNameOption);
+            var reportPath = p.GetValueForOption(reportOption);
+            var verbose = p.GetValueForOption(verboseOption);
+            ctx.ExitCode = RunConvert(file, to, mode, target, outDir, profile, overrides, name, reportPath, verbose);
+        });
 
         // pack (build an Enhanced add-on for the onigiri loader)
         var packCommand = new Command("pack", "Pack converted Enhanced vehicle files as an add-on for the Enhanced (onigiri) loader");
@@ -476,15 +494,98 @@ public static class Program
         }
     }
 
+    private static int RunConvertSaToLegacy(
+        string file, string outDir, string? target, string? profile, string? overrides,
+        string? outputName, string? reportPath, bool verbose, Report report)
+    {
+        // The structural template: --target names the stock V vehicle whose .yft
+        // is the skeleton/physics template (default: sultan, from the M0 spikes).
+        var templateName = string.IsNullOrWhiteSpace(target) ? "sultan" : target;
+        var templatePath = FindTemplateYft(templateName);
+        if (templatePath is null)
+        {
+            Console.Error.WriteLine(
+                $"error: template YFT '{templateName}.yft' not found. Place it in spikes\\out or pass --target with a full path.");
+            return 1;
+        }
+
+        var service = new SaToLegacyConversionService();
+        var result = service.Convert(file, outDir, templatePath, profile, overrides, report, outputName, verbose);
+
+        Console.Out.WriteLine($"converted: {result.YftPath}");
+        if (result.YtdPath is not null)
+        {
+            Console.Out.WriteLine($"converted: {result.YtdPath}");
+        }
+
+        Console.Out.WriteLine($"template:  {templatePath}");
+        Console.Out.WriteLine($"bones:     {result.BoneCount}, triangles: {result.TriangleCount}, textures: {result.TextureCount}");
+        Console.Out.WriteLine($"pipeline:  {string.Join(" -> ", result.TransformLog)}");
+
+        foreach (var entry in report.Entries.Where(e => e.Severity == Core.Reporting.Severity.Warning))
+        {
+            Console.Out.WriteLine($"  warn {entry.Code}: {entry.Message}");
+        }
+
+        WriteReport(reportPath, report);
+        return report.HasErrors ? 2 : 0;
+    }
+
+    /// <summary>Finds a template .yft: a full path, else stock spikes files.</summary>
+    private static string? FindTemplateYft(string target)
+    {
+        if (File.Exists(target))
+        {
+            return target;
+        }
+
+        if (target.EndsWith(".yft", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        var candidates = new[]
+        {
+            Path.Combine("spikes", "out", target + ".yft"),
+            Path.Combine(Directory.GetCurrentDirectory(), target + ".yft"),
+        };
+
+        return candidates.FirstOrDefault(File.Exists);
+    }
+
     private static int RunConvert(
-        string file, string to, string mode, string? target, string outDir, string? reportPath, bool verbose)
+        string file, string to, string mode, string? target, string outDir, string? profile,
+        string? overrides, string? outputName, string? reportPath, bool verbose)
     {
         var report = new Report();
         try
         {
+            if (!File.Exists(file))
+            {
+                throw new FileNotFoundException($"Input file not found: '{file}'");
+            }
+
+            if (string.IsNullOrWhiteSpace(outDir))
+            {
+                Console.Error.WriteLine("error: --out <dir> is required.");
+                return 1;
+            }
+
+            // SA -> Legacy: a .dff input with --to legacy.
+            if (file.EndsWith(".dff", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!string.Equals(to, "legacy", StringComparison.OrdinalIgnoreCase))
+                {
+                    Console.Error.WriteLine("error: a .dff input needs --to legacy.");
+                    return 1;
+                }
+
+                return RunConvertSaToLegacy(file, outDir, target, profile, overrides, outputName, reportPath, verbose, report);
+            }
+
             if (!string.Equals(to, "enhanced", StringComparison.OrdinalIgnoreCase))
             {
-                Console.Error.WriteLine($"error: --to '{to}' is not supported yet (only 'enhanced').");
+                Console.Error.WriteLine($"error: --to '{to}' is not supported (options: 'legacy' for .dff, 'enhanced' for .yft).");
                 return 1;
             }
 
@@ -494,20 +595,9 @@ public static class Program
                 return 1;
             }
 
-            if (!File.Exists(file))
-            {
-                throw new FileNotFoundException($"Input file not found: '{file}'");
-            }
-
             if (!file.EndsWith(".yft", StringComparison.OrdinalIgnoreCase))
             {
-                Console.Error.WriteLine("error: convert takes a Legacy .yft file.");
-                return 1;
-            }
-
-            if (string.IsNullOrWhiteSpace(outDir))
-            {
-                Console.Error.WriteLine("error: --out <dir> is required.");
+                Console.Error.WriteLine("error: convert takes a Legacy .yft file (or an SA .dff with --to legacy).");
                 return 1;
             }
 

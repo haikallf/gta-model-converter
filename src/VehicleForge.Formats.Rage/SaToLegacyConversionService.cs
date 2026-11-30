@@ -1,0 +1,114 @@
+#if RAGE_SUPPORT
+using VehicleForge.Core;
+using VehicleForge.Core.Ir;
+using VehicleForge.Core.Reporting;
+using VehicleForge.Core.Transforms;
+using VehicleForge.Formats.Rw.Dff;
+using VehicleForge.Formats.Rw.Txd;
+
+namespace VehicleForge.Formats.Rage;
+
+/// <summary>
+/// M5 service: SA DFF/TXD → V Legacy .yft/.ytd, via the transform pipeline
+/// (PartClassify, RigBuild, MaterialMap, TextureConvert, CollisionBuild,
+/// ScaleCheck) and the template-merge SaToLegacyWriter.
+/// </summary>
+public sealed class SaToLegacyConversionService
+{
+    public sealed record Result(string YftPath, string? YtdPath, int BoneCount, int TriangleCount, int TextureCount, IReadOnlyList<string> TransformLog);
+
+    public Result Convert(
+        string dffPath,
+        string outputDirectory,
+        string templateYftPath,
+        string? profileName,
+        string? overridesPath,
+        Report report,
+        string? outputName = null,
+        bool verbose = false)
+    {
+        ArgumentNullException.ThrowIfNull(dffPath);
+        ArgumentNullException.ThrowIfNull(outputDirectory);
+        ArgumentNullException.ThrowIfNull(report);
+
+        if (!File.Exists(dffPath))
+        {
+            throw new FileNotFoundException($"Input file not found: '{dffPath}'");
+        }
+
+        // 1. Read the SA vehicle (DFF + sibling TXD + shared vehicle.txd when present).
+        var vehicle = new DffReader().Read(dffPath, new ReadOptions { Verbose = verbose }, report);
+        AttachTextures(vehicle, dffPath, report);
+
+        // 2. Transform pipeline (task order from the milestone file).
+        var profile = VehicleProfile.Load(profileName, report);
+        var frameMap = FrameMapTable.Load(overridesPath, report);
+        var context = new TransformContext { Settings = new Settings() };
+
+        var log = new List<string>();
+        foreach (var step in BuildSteps(profile, frameMap))
+        {
+            step.Apply(vehicle, context, report);
+            log.Add(step.Name);
+        }
+
+        // 3. Write the Legacy vehicle.
+        var writer = new SaToLegacyWriter(templateYftPath);
+        var result = writer.Write(vehicle, outputDirectory, report, outputName);
+
+        return new Result(result.YftPath, result.YtdPath, result.BoneCount, result.TriangleCount, result.TextureCount, log);
+    }
+
+    /// <summary>The ordered M5 transform pipeline (each step individually testable).</summary>
+    public static ITransformStep[] BuildSteps(VehicleProfile profile, FrameMapTable frameMap) =>
+    [
+        new PartClassifyStep(frameMap),
+        new RigBuildStep(profile, frameMap),
+        new MaterialMapStep(),
+        new TextureConvertStep(),
+        new CollisionBuildStep(profile),
+        new ScaleCheckStep(profile),
+    ];
+
+    private static void AttachTextures(Vehicle vehicle, string dffPath, Report report)
+    {
+        var txdPath = Path.ChangeExtension(dffPath, ".txd");
+        var genericTxd = Path.Combine(Path.GetDirectoryName(dffPath) ?? ".", "vehicle.txd");
+        var reader = new TxdReader();
+        var loaded = 0;
+
+        foreach (var path in new[] { txdPath, genericTxd })
+        {
+            if (File.Exists(path))
+            {
+                var textures = reader.Read(path, report);
+                foreach (var texture in textures)
+                {
+                    vehicle.AddTexture(texture);
+                }
+
+                loaded += textures.Count;
+                report.Info("VF-SAW-320", $"Loaded {textures.Count} textures from '{path}'.");
+            }
+        }
+
+        if (loaded == 0)
+        {
+            report.Warn("VF-SAW-321", $"No textures found ('{txdPath}'); the output will render untextured.", dffPath);
+        }
+    }
+}
+#else
+using VehicleForge.Core.Reporting;
+
+namespace VehicleForge.Formats.Rage;
+
+public sealed class SaToLegacyConversionService
+{
+    public object Convert(string dffPath, string outputDirectory, string templateYftPath, string? profileName, string? overridesPath, Report report, string? outputName = null, bool verbose = false)
+    {
+        report.Error("VF-SAW-210", "This build has no CodeWalker reference (SA to Legacy conversion is unavailable).");
+        throw new NotSupportedException("SA to Legacy conversion requires the local CodeWalker.Core reference.");
+    }
+}
+#endif
