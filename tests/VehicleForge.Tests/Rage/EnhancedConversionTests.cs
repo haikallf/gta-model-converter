@@ -157,7 +157,7 @@ public class AddonTemplateTests
         var dir = Path.Combine(Path.GetTempPath(), $"vf-dlclist-{Guid.NewGuid():N}");
         Directory.CreateDirectory(dir);
         var listPath = Path.Combine(dir, "dlclist.xml");
-        File.WriteAllText(listPath, "<dlcList><Items>\n  <Item>dlcpacks:/other/</Item>\n</Items></dlcList>");
+        File.WriteAllText(listPath, "<SMandatoryPacksData><Paths>\n  <Item>dlcpacks:/other/</Item>\n</Paths></SMandatoryPacksData>");
 
         try
         {

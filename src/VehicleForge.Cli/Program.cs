@@ -120,11 +120,21 @@ public static class Program
             RunPack(yft, outDir, name, model, metaDir, register, reportPath, verbose),
             packYftArg, packOutOption, packNameOption, packModelOption, packMetaOption, packRegisterOption, reportOption, verboseOption);
 
+        // register (add an installed pack to the loader's dlclist.xml)
+        var registerCommand = new Command("register", "Register an installed add-on pack in the Enhanced loader's dlclist.xml");
+        var registerNameArg = new Argument<string>("pack", "Pack folder name under onigiri\\dlcpacks");
+        registerCommand.AddArgument(registerNameArg);
+        registerCommand.AddOption(reportOption);
+        registerCommand.AddOption(verboseOption);
+        registerCommand.SetHandler((pack, reportPath, verbose) =>
+            RunRegister(pack, reportPath, verbose), registerNameArg, reportOption, verboseOption);
+
         root.AddCommand(inspectCommand);
         root.AddCommand(previewCommand);
         root.AddCommand(roundtripCommand);
         root.AddCommand(convertCommand);
         root.AddCommand(packCommand);
+        root.AddCommand(registerCommand);
         root.AddCommand(doctorCommand);
         root.AddCommand(configCommand);
 
@@ -389,12 +399,52 @@ public static class Program
                     var updated = EnhancedAddonPacker.RegisterInDlcList(list, packName, report);
                     Console.Out.WriteLine(updated
                         ? $"register: added to '{list}'"
-                        : $"register: '{list}' not changed (already registered or not found)");
+                        : "register: NOT changed - see the report (already registered, or the list could not be edited)");
                 }
             }
 
             WriteReport(reportPath, report);
             return report.HasErrors ? 2 : 0;
+        }
+        catch (Exception ex)
+        {
+            Console.Error.WriteLine($"error: {ex.Message}");
+            if (verbose)
+            {
+                Console.Error.WriteLine(ex);
+            }
+
+            return 1;
+        }
+    }
+
+    private static int RunRegister(string packName, string? reportPath, bool verbose)
+    {
+        var report = new Report();
+        try
+        {
+            var settings = Settings.Load();
+            var enhanced = settings.EnhancedPath;
+            if (string.IsNullOrWhiteSpace(enhanced))
+            {
+                Console.Error.WriteLine("error: no Enhanced install configured (`vehicleforge config set enhanced <path>`).");
+                return 1;
+            }
+
+            var packsRoot = Path.Combine(enhanced, "onigiri", "dlcpacks");
+            if (!Directory.Exists(Path.Combine(packsRoot, packName)))
+            {
+                Console.Error.WriteLine($"error: '{Path.Combine(packsRoot, packName)}' does not exist; copy the pack folder there first.");
+                return 1;
+            }
+
+            var list = Path.Combine(enhanced, "onigiri", "common", "data", "dlclist.xml");
+            var updated = EnhancedAddonPacker.RegisterInDlcList(list, packName, report);
+            Console.Out.WriteLine(updated
+                ? $"register: added to '{list}'"
+                : $"register: NOT changed - see the report (already registered, or the list could not be edited)");
+            WriteReport(reportPath, report);
+            return updated && !report.HasErrors ? 0 : 2;
         }
         catch (Exception ex)
         {

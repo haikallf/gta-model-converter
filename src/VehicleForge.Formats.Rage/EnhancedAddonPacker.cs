@@ -141,11 +141,12 @@ public sealed class EnhancedAddonPacker
             return false;
         }
 
-        var marker = "</Items>";
+        // dlclist.xml: <SMandatoryPacksData><Paths>…</Paths></SMandatoryPacksData>
+        var marker = "</Paths>";
         var index = xml.LastIndexOf(marker, StringComparison.Ordinal);
         if (index < 0)
         {
-            report.Warn("VF-PKG-112", $"Could not find '</Items>' in '{dlcListPath}'; register the pack by hand.", dlcListPath);
+            report.Warn("VF-PKG-112", $"Could not find '</Paths>' in '{dlcListPath}'; register the pack by hand.", dlcListPath);
             return false;
         }
 
