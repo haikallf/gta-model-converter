@@ -375,6 +375,24 @@ public static class Program
                 vehicleFiles[modelName + ".ytd"] = File.ReadAllBytes(ytdPath);
             }
 
+            // The high-detail model: <file>_hi.yft next to the base file (the game loads
+            // it automatically when the vehicle is close). Convert it along when present.
+            var hiPath = Path.Combine(
+                Path.GetDirectoryName(yftPath) ?? ".",
+                Path.GetFileNameWithoutExtension(yftPath) + "_hi.yft");
+            if (File.Exists(hiPath))
+            {
+                vehicleFiles[modelName + "_hi.yft"] = File.ReadAllBytes(hiPath);
+            }
+
+            var hiYtdPath = Path.Combine(
+                Path.GetDirectoryName(yftPath) ?? ".",
+                Path.GetFileNameWithoutExtension(yftPath) + "_hi.ytd");
+            if (File.Exists(hiYtdPath))
+            {
+                vehicleFiles[modelName + "_hi.ytd"] = File.ReadAllBytes(hiYtdPath);
+            }
+
             var packer = new EnhancedAddonPacker(metas, contentXml, setup2Xml);
             var dlcPath = Path.Combine(outDir, packName, "dlc.rpf");
             var result = packer.Pack(dlcPath, packName, modelName, vehicleFiles, report);
