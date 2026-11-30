@@ -113,7 +113,14 @@ public static class Program
         try
         {
             var vehicle = ReadVehicle(file, report, verbose);
-            AttachTextures(vehicle, txdPath, report, verbose);
+
+            // ReadVehicle already attached the textures; honour an explicit --txd
+            // by replacing them.
+            if (txdPath is not null)
+            {
+                AttachTextures(vehicle, txdPath, report, verbose);
+            }
+
             AxisNormalize.Normalize(vehicle);
             IrValidator.Validate(vehicle, report);
 
@@ -152,6 +159,11 @@ public static class Program
         {
             var reader = new DffReader();
             var vehicle = reader.Read(file, new ReadOptions { Verbose = verbose }, report);
+
+            // Textures are attached before validation: a material that references a
+            // texture from the shared vehicle.txd would otherwise be reported as
+            // missing (VF-IR-120 false positive).
+            AttachTextures(vehicle, null, report, verbose);
             IrValidator.Validate(vehicle, report);
             return vehicle;
         }

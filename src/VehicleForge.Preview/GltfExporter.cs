@@ -304,6 +304,16 @@ public sealed class GltfExporter
         var marker = MarkerPreviewColor(material);
         var channel = builder.UseChannel(KnownChannel.BaseColor);
 
+        // SA models carry placeholder material slots: black, no texture, no name.
+        // They are not drawn in the game either - skip them instead of painting
+        // the panels black.
+        if (material.Textures.Diffuse is null && material.Name == "material:0")
+        {
+            channel.Parameters.CombinedVector = new Vector4(0, 0, 0, 0);
+            builder.WithAlpha(SharpGLTF.Materials.AlphaMode.BLEND);
+            return builder;
+        }
+
         if (material.Textures.Diffuse is { } diffuseName)
         {
             var texture = vehicle.Textures.FirstOrDefault(t =>

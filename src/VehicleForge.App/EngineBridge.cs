@@ -157,16 +157,35 @@ public sealed class EngineBridge
     private static void AttachTextures(Vehicle vehicle, string dffPath, Report report)
     {
         var txdPath = Path.ChangeExtension(dffPath, ".txd");
-        if (!File.Exists(txdPath))
+        var texturesLoaded = 0;
+
+        // SA stock vehicles reference shared textures (vehiclegeneric256, the
+        // light maps, grunge...) from models\generic\vehicle.txd; merge a copy
+        // when it sits next to the DFF, like the CLI does.
+        var dffDir = Path.GetDirectoryName(dffPath) ?? ".";
+        var genericTxd = Path.Combine(dffDir, "vehicle.txd");
+
+        var txd = new TxdReader();
+        foreach (var path in new[] { txdPath, genericTxd })
         {
-            report.Warn("VF-PREV-002", "No sibling .txd found; the model will be untextured.");
-            return;
+            if (!File.Exists(path))
+            {
+                continue;
+            }
+
+            var textures = txd.Read(path, report);
+            foreach (var texture in textures)
+            {
+                vehicle.AddTexture(texture);
+            }
+
+            texturesLoaded += textures.Count;
+            report.Info("VF-TXD-301", $"Loaded {textures.Count} textures from '{path}'.");
         }
 
-        var txd = new TxdReader().Read(txdPath, report);
-        foreach (var texture in txd)
+        if (texturesLoaded == 0)
         {
-            vehicle.AddTexture(texture);
+            report.Warn("VF-PREV-002", $"No sibling .txd found; the model will be untextured.");
         }
     }
 

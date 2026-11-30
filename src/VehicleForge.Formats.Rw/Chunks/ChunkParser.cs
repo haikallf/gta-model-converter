@@ -28,6 +28,16 @@ public static class ChunkIds
     public const uint NodeNameSA = 0x0253F2FE;
     public const uint MatEffects = 0x0120;
 
+    // SA-specific plugin chunks (observed in the stock DFFs; content not needed for the preview).
+    /// <summary>SA material extension: material effects variant (24 bytes inside a Material).</summary>
+    public const uint MatEffectsSA = 0x0253F2FC;
+    /// <summary>SA material extension: specular material variant (28 bytes inside a Material).</summary>
+    public const uint SpecularMaterialSA = 0x0253F2F6;
+    /// <summary>SA geometry extension: uv/flags data (4 bytes inside a Geometry).</summary>
+    public const uint GeometryFlagsSA = 0x0253F2FD;
+    /// <summary>RW skin/"more" plugin that precedes BinMeshPLG (0x050F) in a Geometry.</summary>
+    public const uint MoreData = 0x050E;
+
     /// <summary>Chunk headers carry a library id; version = (id >> 0x10) & 0x3F, RW 3.3(0x33) etc.</summary>
     public static string VersionName(uint libraryId)
     {
@@ -154,6 +164,10 @@ public static class ChunkNames
         [ChunkIds.SpecularMaterial] = "SpecularMaterial",
         [ChunkIds.ReflectionMaterial] = "ReflectionMaterial",
         [ChunkIds.BinMeshPLG] = "BinMeshPLG",
+        [ChunkIds.MatEffectsSA] = "MatEffects(SA)",
+        [ChunkIds.SpecularMaterialSA] = "SpecularMaterial(SA)",
+        [ChunkIds.GeometryFlagsSA] = "GeometryFlags(SA)",
+        [ChunkIds.MoreData] = "MoreData",
     };
 
     public static string NameOf(uint id) =>

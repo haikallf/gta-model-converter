@@ -761,6 +761,18 @@ public sealed class DffReader : IVehicleReader
             return; // handled by their parents
         }
 
+        // Known SA/RW plugin chunks that carry nothing the preview needs. They are
+        // skipped silently: warning about them on every model drowns the report.
+        if (chunk.Id is ChunkIds.MatEffectsSA
+            or ChunkIds.SpecularMaterialSA
+            or ChunkIds.GeometryFlagsSA
+            or ChunkIds.MoreData
+            or ChunkIds.ReflectionMaterial
+            or ChunkIds.HAnimPlugin)
+        {
+            return;
+        }
+
         report.Warn("VF-DFF-900", $"Unknown chunk {chunk.TypeName} (0x{chunk.Id:X4}, {chunk.Length} bytes) inside {parent}; skipped.", path);
     }
 }
