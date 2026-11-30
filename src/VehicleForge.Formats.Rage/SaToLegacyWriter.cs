@@ -76,7 +76,10 @@ public sealed class SaToLegacyWriter
         var triangles = ReplaceGeometry(vehicle, drawable, placed, lift, report);
 
         // 4. Replace the shader set from the IR materials (MaterialMap shader roles).
-        var shaderCount = ReplaceShaders(vehicle, drawable, report);
+        //    The fragment's physics children (wheels, hubs, glass shards) keep their
+        //    template geometry: their shader ids must be remapped into the new set,
+        //    or CodeWalker/the game dereference a null shader (crash, verified M5).
+        var shaderCount = ReplaceShaders(vehicle, drawable, fragment, report);
 
         // 5. Bounding boxes of the drawable: recompute from the new geometry.
         UpdateBounds(drawable, report);
@@ -735,7 +738,7 @@ public sealed class SaToLegacyWriter
     /// the template's shader of the same role when available; otherwise the
     /// first texture parameter set is kept and the diffuse texture swapped.
     /// </summary>
-    private static int ReplaceShaders(Vehicle vehicle, FragDrawable drawable, Report report)
+    private static int ReplaceShaders(Vehicle vehicle, FragDrawable drawable, FragType fragment, Report report)
     {
         var shaderMap = vehicle.Extras.TryGetValue("v.shaderMap", out var mapObj) && mapObj is Dictionary<string, string> map
             ? map
@@ -830,9 +833,101 @@ public sealed class SaToLegacyWriter
             }
         }
 
+        // The physics children (wheels, hubs, glass shards) keep their template
+        // geometry with ids from the OLD shader set. Two-step fix:
+        //   1. append every old shader the children still reference to the new list;
+        //   2. remap the children's geometry ids to the appended copies.
+        // Without this, AssignGeometryShaders resolves the old id to null and the
+        // renderer NREs (CodeWalker crash, game crash — verified M5).
+        var children = FragmentChildren(fragment).ToList();
+        var oldIndexToNew = new Dictionary<int, int>();
+        foreach (var child in children)
+        {
+            // NOTE: `existing` (the ORIGINAL template shader list) is used here, not
+            // the live ShaderGroup — the group was already replaced with the new list.
+            foreach (var models in new[] { child.DrawableModels?.High, child.DrawableModels?.Med, child.DrawableModels?.Low, child.DrawableModels?.VLow })
+            {
+                foreach (var model in models ?? [])
+                {
+                    if (model?.Geometries is null)
+                    {
+                        continue;
+                    }
+
+                    foreach (var geometry in model.Geometries)
+                    {
+                        var oldId = geometry.ShaderID;
+                        if (oldId >= existing.Length || existing[oldId] is null)
+                        {
+                            continue;
+                        }
+
+                        if (!oldIndexToNew.TryGetValue(oldId, out var newId))
+                        {
+                            // Append a copy of the old shader so its parameters survive.
+                            oldIndexToNew[oldId] = newId = newShaders.Count;
+                            newShaders.Add(existing[oldId]);
+                        }
+
+                        geometry.ShaderID = (ushort)newId;
+                    }
+
+                    model.ShaderMapping = model.Geometries.Select(g => g.ShaderID).ToArray();
+                }
+            }
+
+            child.BuildRenderMasks();
+        }
+
+        // The shader list grew: re-assign the array on the group (counts included).
+        group.Shaders.data_items = newShaders.ToArray();
+        group.ShadersCount1 = (ushort)newShaders.Count;
+
         drawable.BuildRenderMasks();
-        report.Info("VF-SAW-314", $"Shader set replaced: {newShaders.Count} shaders ({string.Join(", ", newShaders.Select(s => YftReader.ResolveShaderName(s.Name)))}).");
+        report.Info("VF-SAW-314", $"Shader set replaced: {newShaders.Count} shaders ({string.Join(", ", newShaders.Select(s => YftReader.ResolveShaderName(s.Name)))}); {oldIndexToNew.Count} child shaders carried over.");
         return newShaders.Count;
+    }
+
+    /// <summary>The fragment's physics child drawables (wheels, hubs, glass shards).</summary>
+    private static IEnumerable<FragDrawable> FragmentChildren(FragType fragment)
+    {
+        var lodGroup = fragment.PhysicsLODGroup;
+        if (lodGroup is null)
+        {
+            yield break;
+        }
+
+        foreach (var lod in new[] { lodGroup.PhysicsLOD1, lodGroup.PhysicsLOD2, lodGroup.PhysicsLOD3 })
+        {
+            if (lod?.Children?.data_items is not { } children)
+            {
+                continue;
+            }
+
+            foreach (var child in children)
+            {
+                if (child?.Drawable1 is { } d1)
+                {
+                    yield return d1;
+                }
+
+                if (child?.Drawable2 is { } d2)
+                {
+                    yield return d2;
+                }
+            }
+        }
+
+        if (fragment.DrawableArray?.data_items is { } array)
+        {
+            foreach (var child in array)
+            {
+                if (child is not null)
+                {
+                    yield return child;
+                }
+            }
+        }
     }
 
     private static ShaderFX CloneShaderWithTexture(ShaderFX template, string? diffuseTexture, Report report)

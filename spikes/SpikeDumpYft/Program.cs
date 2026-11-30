@@ -36,10 +36,17 @@ namespace GtaAssetConverter.Spikes
                 Buffer.BlockCopy(bytes, 16, body, 0, body.Length);
                 var data = ResourceBuilder.Decompress(body) ?? body;
 
-                // Enhanced (Gen9) resources need CodeWalker's global flag set.
+                // Enhanced (Gen9) resources need CodeWalker's global flag set
+                // (guarded: dev46 has no Gen9 support at all).
                 if (version == 171)
                 {
-                    RpfManager.IsGen9 = true;
+                    try
+                    {
+                        typeof(RpfManager).GetProperty("IsGen9")?.SetValue(null, true);
+                    }
+                    catch
+                    {
+                    }
                 }
 
                 yft.Load(data, entry);
@@ -110,6 +117,39 @@ namespace GtaAssetConverter.Spikes
             {
                 Console.WriteLine($"bounds children: {comp.Children.data_items.Length}");
             }
+
+            // The physics children drawables (wheels, hubs, glass): their shader ids
+            // must resolve in the main drawable's shader set, or rendering NREs.
+            var childGeoms = 0;
+            var childMaxShader = -1;
+            var childShaderCount = drawable?.ShaderGroup?.Shaders?.data_items?.Length ?? 0;
+            foreach (var lod2 in new[] { frag?.PhysicsLODGroup?.PhysicsLOD1, frag?.PhysicsLODGroup?.PhysicsLOD2, frag?.PhysicsLODGroup?.PhysicsLOD3 })
+            {
+                if (lod2?.Children?.data_items == null) continue;
+                foreach (var child in lod2.Children.data_items)
+                {
+                    Console.WriteLine($"  child: d1={(child?.Drawable1 == null ? "null" : "yes")} d2={(child?.Drawable2 == null ? "null" : "yes")} drawable1name={(child?.Drawable1?.Name ?? "-")}");
+                    foreach (var dr in new[] { child?.Drawable1, child?.Drawable2 })
+                    {
+                        if (dr == null) continue;
+                        Console.WriteLine($"    drawable: high={(dr.DrawableModels?.High?.Length ?? -1)} med={(dr.DrawableModels?.Med?.Length ?? -1)} low={(dr.DrawableModels?.Low?.Length ?? -1)} vlow={(dr.DrawableModels?.VLow?.Length ?? -1)} all={(dr.AllModels?.Length ?? -1)}");
+                        foreach (var m in (dr.AllModels ?? Array.Empty<DrawableModel>()))
+                        {
+                            foreach (var g in m?.Geometries ?? Array.Empty<DrawableGeometry>())
+                            {
+                                childGeoms++;
+                                childMaxShader = Math.Max(childMaxShader, (int)(g?.ShaderID ?? 0));
+                                if ((g?.ShaderID ?? 0) >= childShaderCount)
+                                {
+                                    Console.WriteLine($"    STALE: geom shaderId={g?.ShaderID} (shaderCount={childShaderCount})");
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Console.WriteLine($"children: geoms={childGeoms} maxShaderId={childMaxShader} shaderCount={childShaderCount} inRange={(childGeoms == 0 || childMaxShader < childShaderCount ? "YES" : "NO - STALE IDS")}");
 
             return 0;
         }

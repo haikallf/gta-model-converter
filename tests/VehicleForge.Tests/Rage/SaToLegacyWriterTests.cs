@@ -116,6 +116,37 @@ public class SaToLegacyWriterTests
     }
 
     [Fact]
+    public void WrittenVehicle_ChildGeometryShaderIdsResolve()
+    {
+        if (!SamplesAvailable)
+        {
+            return;
+        }
+
+        var outDir = Path.Combine(Path.GetTempPath(), "vf-m5-children-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var report = new Report();
+            var result = new SaToLegacyConversionService().Convert(BansheeDff, outDir, SultanYft, "car-2door", null, report);
+            var summary = YftGeometryChecks.ReadChildGeometrySummary(result.YftPath, report);
+
+            // The physics children (wheels, hubs) keep template geometry; their shader
+            // ids must resolve in the replaced shader set. A stale id nulls the shader
+            // and crashes CodeWalker/the game (verified M5).
+            Assert.True(summary.ChildGeometryCount > 0, "expected the template's child drawables to have geometry");
+            Assert.True(summary.ChildMaxShaderId < summary.ShaderCount,
+                $"child shader id {summary.ChildMaxShaderId} >= shader count {summary.ShaderCount}");
+        }
+        finally
+        {
+            if (Directory.Exists(outDir))
+            {
+                Directory.Delete(outDir, true);
+            }
+        }
+    }
+
+    [Fact]
     public void WrittenVehicle_SurvivesTheEnhancedConversion()
     {
         if (!SamplesAvailable)

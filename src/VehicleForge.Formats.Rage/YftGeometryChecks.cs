@@ -141,6 +141,90 @@ public static class YftGeometryChecks
             drawable?.BoundingBoxMax.Z ?? 0f);
     }
 
+    public sealed record ChildGeometrySummary(int ChildGeometryCount, int ChildMaxShaderId, int ShaderCount);
+
+    /// <summary>Shader id range check over the fragment's physics child drawables.</summary>
+    public static ChildGeometrySummary ReadChildGeometrySummary(string yftPath, Report report)
+    {
+        var bytes = File.ReadAllBytes(yftPath);
+        var (entry, data, version) = ResourceFile.ReadVersioned(bytes, YftReader.LegacyVersion);
+        var isEnhanced = version == EnhancedConverter.EnhancedYftVersion;
+        var previous = YftReader.ReadGen9Flag();
+        if (isEnhanced)
+        {
+            YftReader.SetGen9Flag(true);
+        }
+
+        YftFile yft;
+        try
+        {
+            yft = new YftFile();
+            yft.Load(data, entry);
+        }
+        finally
+        {
+            YftReader.SetGen9Flag(previous);
+        }
+
+        var shaderCount = yft.Fragment?.Drawable?.ShaderGroup?.Shaders?.data_items?.Length ?? 0;
+        var count = 0;
+        var maxId = -1;
+        foreach (var child in Children(yft.Fragment))
+        {
+            foreach (var model in child.AllModels ?? [])
+            {
+                foreach (var geometry in model?.Geometries ?? [])
+                {
+                    count++;
+                    maxId = Math.Max(maxId, (int)geometry.ShaderID);
+                }
+            }
+        }
+
+        return new ChildGeometrySummary(count, maxId, shaderCount);
+    }
+
+    private static IEnumerable<CodeWalker.GameFiles.FragDrawable> Children(FragType? fragment)
+    {
+        var lodGroup = fragment?.PhysicsLODGroup;
+        if (lodGroup is null)
+        {
+            yield break;
+        }
+
+        foreach (var lod in new[] { lodGroup.PhysicsLOD1, lodGroup.PhysicsLOD2, lodGroup.PhysicsLOD3 })
+        {
+            if (lod?.Children?.data_items is not { } children)
+            {
+                continue;
+            }
+
+            foreach (var child in children)
+            {
+                if (child?.Drawable1 is { } d1)
+                {
+                    yield return d1;
+                }
+
+                if (child?.Drawable2 is { } d2)
+                {
+                    yield return d2;
+                }
+            }
+        }
+
+        if (fragment?.DrawableArray?.data_items is { } array)
+        {
+            foreach (var child in array)
+            {
+                if (child is not null)
+                {
+                    yield return child;
+                }
+            }
+        }
+    }
+
     private static byte[] ComponentBytes(VertexData? data, uint flags, VertexSemantics semantic)
     {
         if (data?.Info is null || data.VertexBytes is null)
@@ -194,6 +278,14 @@ public static class YftGeometryChecks
     {
         report.Error("VF-YGC-200", "This build has no CodeWalker reference (geometry checks are unavailable).");
         return new DrawableSummary([], 0, 0, 0);
+    }
+
+    public sealed record ChildGeometrySummary(int ChildGeometryCount, int ChildMaxShaderId, int ShaderCount);
+
+    public static ChildGeometrySummary ReadChildGeometrySummary(string yftPath, Report report)
+    {
+        report.Error("VF-YGC-200", "This build has no CodeWalker reference (geometry checks are unavailable).");
+        return new ChildGeometrySummary(0, -1, 0);
     }
 }
 #endif
