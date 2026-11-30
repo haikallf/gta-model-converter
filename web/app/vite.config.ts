@@ -1,4 +1,4 @@
-import { defineConfig } from "vite";
+import { defineConfig } from "vitest/config";
 import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -17,5 +17,9 @@ export default defineConfig({
   },
   server: {
     port: 5180,
+  },
+  test: {
+    // The DOM helpers and the component library need a DOM (U3 tests).
+    environment: "jsdom",
   },
 });

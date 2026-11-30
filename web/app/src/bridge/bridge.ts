@@ -21,6 +21,18 @@ export interface BridgeSettings {
   /** Liquid glass surfaces (D18): off, on, or auto (auto disables it below 60 fps). */
   glass?: "off" | "on" | "auto";
   theme?: "dark" | "light";
+  /** Accent hue preset (11-ui-revamp-plan.md §11). */
+  accent?: "indigo" | "violet" | "cyan" | "teal" | "amber" | "rose" | "mono";
+  /** Interface density. */
+  density?: "comfortable" | "compact";
+  /** Motion: auto, reduced or off. */
+  motion?: "auto" | "reduced" | "off";
+  /** Frame-rate chip visibility. */
+  showFps?: "off" | "auto" | "always";
+  /** Device-pixel-ratio cap. */
+  pixelRatioCap?: "auto" | "1" | "1.5" | "2";
+  /** MSAA in the viewer. */
+  msaa?: "on" | "off";
 }
 
 export interface BridgeOpenResult {
@@ -45,6 +57,8 @@ export interface Bridge {
   runDoctor(): Promise<BridgeCheckResult[]>;
   pickDirectory(): Promise<string | null>;
   detectDefaults(): Promise<BridgeSettings>;
+  /** Open Explorer on a folder (or select a file) from the host. */
+  revealInExplorer(path: string): Promise<boolean>;
   windowAction(action: "minimize" | "maximize" | "close"): Promise<boolean>;
   log(message: string): Promise<boolean>;
 }
@@ -179,6 +193,11 @@ class HostBridge implements Bridge {
 
   detectDefaults(): Promise<BridgeSettings> {
     return this.call<BridgeSettings>("detectDefaults");
+  }
+
+  revealInExplorer(path: string): Promise<boolean> {
+    if (!this.available) return Promise.resolve(false);
+    return this.call<boolean>("revealInExplorer", path).catch(() => false);
   }
 
   windowAction(action: "minimize" | "maximize" | "close"): Promise<boolean> {

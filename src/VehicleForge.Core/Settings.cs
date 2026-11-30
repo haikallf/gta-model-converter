@@ -27,6 +27,24 @@ public sealed class Settings
     /// <summary>UI theme: dark or light. Empty means "follow Windows".</summary>
     public string? Theme { get; set; }
 
+    /// <summary>Accent hue preset (11-ui-revamp-plan.md S11): indigo, violet, cyan, teal, amber, rose, mono.</summary>
+    public string Accent { get; set; } = "indigo";
+
+    /// <summary>Interface density: comfortable or compact.</summary>
+    public string Density { get; set; } = "comfortable";
+
+    /// <summary>Motion: auto, reduced or off.</summary>
+    public string Motion { get; set; } = "auto";
+
+    /// <summary>Frame-rate chip visibility: off, auto or always.</summary>
+    public string ShowFps { get; set; } = "off";
+
+    /// <summary>Device-pixel-ratio cap: auto, 1, 1.5 or 2.</summary>
+    public string PixelRatioCap { get; set; } = "auto";
+
+    /// <summary>MSAA in the viewer: on or off.</summary>
+    public string Msaa { get; set; } = "on";
+
     public static string DefaultFilePath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
         "VehicleForge", "settings.json");

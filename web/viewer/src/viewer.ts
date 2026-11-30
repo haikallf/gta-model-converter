@@ -5,6 +5,9 @@ import { DEFAULT_PAINTS, parseHexColor } from "./scene/model.js";
 
 export type ViewerLightPreset = "studio" | "outdoor" | "top";
 
+/** Camera presets for the viewer toolbar (11-ui-revamp-plan.md §4.3). */
+export type CameraPreset = "front" | "side" | "top" | "three-quarter" | "frame" | "reset";
+
 export interface ViewerToggles {
   wireframe: boolean;
   textures: boolean;
@@ -69,10 +72,38 @@ export class Viewer {
   private fpsTime = performance.now();
   private disposed = false;
 
+  /**
+   * Render-on-demand (11-ui-revamp-plan.md S7.3): the loop only draws when
+   * something changed (camera, model, setting). The camera damping keeps the
+   * view dirty until it settles.
+   */
+  private needsRender = true;
+  private dirtyUntil = 0;
+
+  /** Adaptive pixel ratio (S7.3): steps down when frames are slow. */
+  private pixelRatioCap = 2;
+  private currentPixelRatio = 2;
+  private frameTimes: number[] = [];
+  private lastFrameAt = 0;
+
+  /** Eased camera move (M16). */
+  private cameraTween: {
+    fromPos: THREE.Vector3;
+    toPos: THREE.Vector3;
+    fromTarget: THREE.Vector3;
+    toTarget: THREE.Vector3;
+    start: number;
+    duration: number;
+  } | null = null;
+  private lastSlowAt = 0;
+  private lastFastAt = 0;
+
   constructor(canvas: HTMLCanvasElement, host: ViewerHost = {}) {
     this.host = host;
     this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    this.currentPixelRatio = Math.min(window.devicePixelRatio, 2);
+    this.pixelRatioCap = this.currentPixelRatio;
+    this.renderer.setPixelRatio(this.currentPixelRatio);
 
     this.camera = new THREE.PerspectiveCamera(45, 1, 0.1, 500);
     this.camera.position.set(3, 2, 4);
@@ -89,8 +120,35 @@ export class Viewer {
 
     this.setLightPreset("studio");
     this.resize();
+
+    // Pause the loop when the page or the window is hidden (S7.3).
+    document.addEventListener("visibilitychange", this.onVisibilityChange);
     this.loop();
   }
+
+  /** Mark the view dirty: the next frame is drawn. */
+  invalidate(durationMs = 0): void {
+    this.needsRender = true;
+    if (durationMs > 0) {
+      this.dirtyUntil = Math.max(this.dirtyUntil, performance.now() + durationMs);
+    }
+  }
+
+  /** Cap the device pixel ratio (Settings > Pixel-ratio cap). */
+  setPixelRatioCap(cap: "auto" | "1" | "1.5" | "2"): void {
+    this.pixelRatioCap = cap === "auto" ? Math.min(window.devicePixelRatio, 2) : Number(cap);
+    this.currentPixelRatio = Math.min(this.pixelRatioCap, Math.min(window.devicePixelRatio, 2));
+    this.renderer.setPixelRatio(this.currentPixelRatio);
+    this.invalidate();
+  }
+
+  private onVisibilityChange = (): void => {
+    if (document.hidden) {
+      this.needsRender = false;
+      return;
+    }
+    this.invalidate();
+  };
 
   resize(): void {
     const canvas = this.renderer.domElement;
@@ -176,6 +234,15 @@ export class Viewer {
   }
 
   /** The loaded glTF scene, or null before/after load. */
+  /** Model bounding-box size in scene units (metres for GTA assets). */
+  getModelSize(): { x: number; y: number; z: number } | null {
+    if (!this.model) return null;
+    const box = new THREE.Box3().setFromObject(this.model);
+    if (box.isEmpty()) return null;
+    const size = box.getSize(new THREE.Vector3());
+    return { x: size.x, y: size.y, z: size.z };
+  }
+
   getModel(): THREE.Group | null {
     return this.model;
   }
@@ -208,7 +275,51 @@ export class Viewer {
     this.updateBoxHelper(box);
   }
 
+  /**
+   * Camera presets (11-ui-revamp-plan.md S4.3): front, side, top, three-quarter
+   * and frame. The move is eased in the render loop (M16) - no DOM animation.
+   */
+  setCameraPreset(preset: CameraPreset): void {
+    if (!this.model) {
+      this.frameModel();
+      return;
+    }
+
+    const box = new THREE.Box3().setFromObject(this.model);
+    if (box.isEmpty()) {
+      this.frameModel();
+      return;
+    }
+
+    const size = box.getSize(new THREE.Vector3());
+    const center = box.getCenter(new THREE.Vector3());
+    const radius = Math.max(size.length() / 2, 0.001);
+    const dist = radius / Math.sin((this.camera.fov * Math.PI) / 360);
+    const d = dist * 1.15;
+
+    let dir: THREE.Vector3;
+    switch (preset) {
+      case "front": dir = new THREE.Vector3(0, 0, 1); break;
+      case "side": dir = new THREE.Vector3(1, 0, 0); break;
+      case "top": dir = new THREE.Vector3(0, 1, 0.001); break;
+      case "three-quarter": dir = new THREE.Vector3(0.7, 0.35, 1); break;
+      default: dir = this.camera.position.clone().sub(this.controls.target).normalize(); break;
+    }
+    dir.normalize();
+
+    this.cameraTween = {
+      fromPos: this.camera.position.clone(),
+      toPos: center.clone().addScaledVector(dir, d),
+      fromTarget: this.controls.target.clone(),
+      toTarget: center.clone(),
+      start: performance.now(),
+      duration: 420,
+    };
+    this.needsRender = true;
+  }
+
   setLightPreset(preset: ViewerLightPreset): void {
+    this.invalidate();
     for (const light of this.lights) this.scene.remove(light);
     this.lights = [];
     const add = (light: THREE.Light, x: number, y: number, z: number) => {
@@ -245,6 +356,7 @@ export class Viewer {
   }
 
   setToggles(next: Partial<ViewerToggles>): void {
+    this.invalidate();
     this.toggles = { ...this.toggles, ...next };
     this.applyToggles(this.toggles);
   }
@@ -317,6 +429,7 @@ export class Viewer {
   }
 
   setBonesVisible(v: boolean): void {
+    this.invalidate();
     if (!this.bonesHelper && this.model) {
       const helper = new THREE.SkeletonHelper(this.model);
       this.scene.add(helper);
@@ -340,6 +453,7 @@ export class Viewer {
 
   /** Paint colour test: tint materials carrying paint extras. */
   applyPaint(colors: { Primary?: string; Secondary?: string }): void {
+    this.invalidate();
     if (!this.model) return;
     const primary = parseHexColor(colors.Primary ?? DEFAULT_PAINTS.Primary);
     const secondary = parseHexColor(colors.Secondary ?? DEFAULT_PAINTS.Secondary);
@@ -400,6 +514,7 @@ export class Viewer {
 
   /** Show/hide a part by node name; returns true if any node changed. */
   setPartVisible(name: string, visible: boolean): boolean {
+    this.invalidate();
     if (!this.model) return false;
     let changed = false;
     this.model.traverse((obj) => {
@@ -413,6 +528,7 @@ export class Viewer {
 
   /** Highlight a part by name (emissive lift + outline color), or clear with null. */
   highlightPart(name: string | null): void {
+    this.invalidate();
     if (!this.model) return;
     this.model.traverse((obj) => {
       const mesh = obj as THREE.Mesh;
@@ -426,6 +542,65 @@ export class Viewer {
     });
   }
 
+  /**
+   * Adaptive pixel ratio (S7.3): p95 above 20 ms steps the ratio down to 1.5
+   * then 1; sustained headroom steps it back up.
+   */
+  private trackFrameTime(now: number): void {
+    if (this.lastFrameAt > 0) {
+      this.frameTimes.push(now - this.lastFrameAt);
+      if (this.frameTimes.length > 60) this.frameTimes.shift();
+    }
+    this.lastFrameAt = now;
+    if (this.frameTimes.length < 60) return;
+
+    const sorted = [...this.frameTimes].sort((a, b) => a - b);
+    const p95 = sorted[Math.floor(sorted.length * 0.95)];
+
+    if (p95 > 20) {
+      this.lastSlowAt = this.lastSlowAt || now;
+      this.lastFastAt = 0;
+      if (now - this.lastSlowAt > 1000 && this.currentPixelRatio > 1) {
+        this.currentPixelRatio = this.currentPixelRatio > 1.5 ? 1.5 : 1;
+        this.renderer.setPixelRatio(this.currentPixelRatio);
+        this.lastSlowAt = 0;
+        this.frameTimes = [];
+      }
+      return;
+    }
+
+    if (p95 < 14) {
+      this.lastFastAt = this.lastFastAt || now;
+      this.lastSlowAt = 0;
+      const ceiling = Math.min(this.pixelRatioCap, Math.min(window.devicePixelRatio, 2));
+      if (now - this.lastFastAt > 5000 && this.currentPixelRatio < ceiling) {
+        this.currentPixelRatio = this.currentPixelRatio < 1.5 ? 1.5 : ceiling;
+        this.renderer.setPixelRatio(this.currentPixelRatio);
+        this.lastFastAt = 0;
+        this.frameTimes = [];
+      }
+      return;
+    }
+
+    this.lastSlowAt = 0;
+    this.lastFastAt = 0;
+  }
+
+  /** Ease the camera towards the tween target (ease-in-out cubic). */
+  private applyCameraTween(now: number): void {
+    const t = this.cameraTween;
+    if (!t) return;
+    const raw = Math.min(1, (now - t.start) / t.duration);
+    const e = raw < 0.5 ? 4 * raw * raw * raw : 1 - Math.pow(-2 * raw + 2, 3) / 2;
+    this.camera.position.lerpVectors(t.fromPos, t.toPos, e);
+    this.controls.target.lerpVectors(t.fromTarget, t.toTarget, e);
+    this.controls.update();
+    if (raw >= 1) {
+      this.cameraTween = null;
+      this.needsRender = false;
+    }
+  }
+
   dispose(): void {
     this.disposed = true;
     cancelAnimationFrame(this.rafId);
@@ -437,10 +612,22 @@ export class Viewer {
   private loop = (): void => {
     if (this.disposed) return;
     this.rafId = requestAnimationFrame(this.loop);
-    this.controls.update();
+
+    // Render on demand: only draw when the view is dirty (S7.3).
+    if (document.hidden) return;
+    const now = performance.now();
+    let damping = this.controls.update();
+    if (this.cameraTween) {
+      this.applyCameraTween(now);
+      damping = true;
+    }
+    if (now < this.dirtyUntil) this.needsRender = true;
+    if (!this.needsRender && !damping) return;
+    this.needsRender = false;
+
     this.renderer.render(this.scene, this.camera);
     this.frames++;
-    const now = performance.now();
+    this.trackFrameTime(now);
     if (now - this.fpsTime >= 1000) {
       this.host.onStats?.(Math.round((this.frames * 1000) / (now - this.fpsTime)));
       this.frames = 0;
@@ -470,3 +657,13 @@ function disposeTree(root: THREE.Object3D): void {
     }
   });
 }
+
+
+
+
+
+
+
+
+
+

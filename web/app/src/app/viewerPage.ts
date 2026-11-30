@@ -5,11 +5,15 @@ import {
   type ViewerToggles,
   type ViewerLightPreset,
   type LoadedInfo,
+  type CameraPreset,
   isDamaged,
   variantBaseName,
   classifyPart,
 } from "@vehicleforge/viewer";
 import { bridge, openLocalGlbFile, onHostEvent, type BridgeOpenResult } from "../bridge/bridge.js";
+import { iconMarkup, iconSized, eyeIcon, type IconName } from "../icons/icons.js";
+import { toast } from "../ui/overlay.js";
+import { stagger } from "../ui/motion.js";
 
 const html = String.raw;
 
@@ -19,99 +23,261 @@ interface PartRowState {
   damaged: boolean;
 }
 
+interface ToolDef {
+  toggle: keyof ViewerToggles;
+  tip: string;
+  icon: IconName;
+  defaultOn?: boolean;
+}
+
+const SHADING_TOOLS: ToolDef[] = [
+  { toggle: "textures", tip: "Textured", icon: "grid", defaultOn: true },
+  { toggle: "wireframe", tip: "Wireframe", icon: "wireframe" },
+  { toggle: "normals", tip: "Normals", icon: "normals" },
+];
+
+const OVERLAY_TOOLS: ToolDef[] = [
+  { toggle: "bones", tip: "Bones", icon: "bones" },
+  { toggle: "boundingBox", tip: "Bounds", icon: "box" },
+  { toggle: "grid", tip: "Grid", icon: "grid", defaultOn: true },
+  { toggle: "groundShadow", tip: "Shadow", icon: "layers", defaultOn: true },
+  { toggle: "damaged", tip: "Damaged", icon: "warn" },
+];
+
+/** Camera presets (4.3): icons only, tooltip carries the name. */
+const CAMERA_PRESETS: { id: CameraPreset; tip: string; icon: IconName }[] = [
+  { id: "front", tip: "Front", icon: "panel-right" },
+  { id: "side", tip: "Side", icon: "panel-left" },
+  { id: "top", tip: "Top", icon: "grid" },
+  { id: "three-quarter", tip: "Three-quarter", icon: "cube" },
+  { id: "frame", tip: "Frame model", icon: "maximize" },
+];
+
 export function renderViewerPage(root: HTMLElement): void {
   root.innerHTML = html`
     <div class="viewer-page">
       <div class="viewer-stage" id="stage">
         <canvas class="viewer-canvas" id="canvas" aria-label="3D model viewport"></canvas>
+
+        <div class="hud hud-stats" id="hud-stats" hidden></div>
+
+        <div class="dropzone" id="dropzone">Drop a .glb file to view it</div>
+        <div class="empty-state" id="empty-state">
+          <div class="empty-state-icon">${iconSized("cube", "xl")}</div>
+          <div class="empty-state-title">No model loaded</div>
+          <div class="empty-state-sub">Open a DFF or drop a .glb here</div>
+          <button class="btn btn-primary" id="empty-open">Open file</button>
+          <div class="text-faint text-xs">&hellip; or press Ctrl+O</div>
+        </div>
+
         <div class="viewer-toolbar glass" role="toolbar" aria-label="Viewer tools">
-          <button class="tool-btn" data-toggle="wireframe" aria-pressed="false" data-tip="Wireframe" aria-label="Wireframe">
-            <svg class="icon" viewBox="0 0 24 24" fill="none"><path d="M4 8l8-4 8 4-8 4z"/><path d="M4 8v8l8 4 8-4V8"/><path d="M4 8l8 4 8-4"/></svg>
-          </button>
-          <button class="tool-btn" data-toggle="textures" aria-pressed="true" data-tip="Textures" aria-label="Textures">
-            <svg class="icon" viewBox="0 0 24 24" fill="none"><rect x="4" y="4" width="16" height="16" rx="2"/><path d="M4 10h16M4 15h16M10 4v16M15 4v16"/></svg>
-          </button>
-          <button class="tool-btn" data-toggle="normals" aria-pressed="false" data-tip="Normals" aria-label="Normals view">
-            <svg class="icon" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="3"/><path d="M12 3v4M12 17v4M3 12h4M17 12h4"/></svg>
-          </button>
-          <button class="tool-btn" data-toggle="bones" aria-pressed="false" data-tip="Bones" aria-label="Bones">
-            <svg class="icon" viewBox="0 0 24 24" fill="none"><circle cx="6" cy="7" r="2"/><circle cx="18" cy="7" r="2"/><circle cx="6" cy="17" r="2"/><circle cx="18" cy="17" r="2"/><circle cx="12" cy="12" r="1.5"/><path d="M8 7h2.5M15.5 7H16M6 9v6M18 9v6M8 17h2.5"/></svg>
-          </button>
-          <button class="tool-btn" data-toggle="boundingBox" aria-pressed="false" data-tip="Bounds" aria-label="Bounding box">
-            <svg class="icon" viewBox="0 0 24 24" fill="none"><path d="M4 8l8-4 8 4-8 4z"/><path d="M4 8v8l8 4 8-4V8"/></svg>
-          </button>
-          <button class="tool-btn" data-toggle="damaged" aria-pressed="false" data-tip="Damaged" aria-label="Damaged variants">
-            <svg class="icon" viewBox="0 0 24 24" fill="none"><path d="M12 3l8 4.5v9L12 21l-8-4.5v-9z"/><path d="M12 12l8-4.5M12 12v9M12 12L4 7.5"/></svg>
-          </button>
-          <button class="tool-btn" data-toggle="grid" aria-pressed="true" data-tip="Grid" aria-label="Grid">
-            <svg class="icon" viewBox="0 0 24 24" fill="none"><path d="M4 4h16v16H4z"/><path d="M4 10h16M4 15h16M10 4v16M15 4v16"/></svg>
-          </button>
-          <button class="tool-btn" data-toggle="groundShadow" aria-pressed="true" data-tip="Shadow" aria-label="Ground shadow">
-            <svg class="icon" viewBox="0 0 24 24" fill="none"><ellipse cx="12" cy="18" rx="6" ry="2"/><path d="M8 15l4-6 4 6" /></svg>
-          </button>
-          <span class="divider" style="width:1px;height:20px;background:var(--line);margin:0 4px"></span>
-          <select class="select" id="light-preset" aria-label="Light preset" style="min-height:36px;height:36px">
+          <div class="toolbar-group" role="group" aria-label="Shading"></div>
+          <div class="toolbar-group" role="group" aria-label="Overlays"></div>
+          <div class="toolbar-group" role="group" aria-label="Camera"></div>
+          <select class="select" id="light-preset" aria-label="Light preset">
             <option value="studio" selected>Studio</option>
             <option value="outdoor">Outdoor</option>
             <option value="top">Top</option>
           </select>
         </div>
-        <div class="dropzone" id="dropzone">Drop a .glb file to view it</div>
-        <div class="empty-state" id="empty-state">
-          <div class="empty-state-icon">
-            <svg class="icon" style="width:24px;height:24px" viewBox="0 0 24 24" fill="none"><path d="M4 8l8-4 8 4-8 4z"/><path d="M4 8v8l8 4 8-4V8"/><path d="M4 8l8 4 8-4"/></svg>
-          </div>
-          <div class="empty-state-title">No model loaded</div>
-          <div class="empty-state-sub">Open a DFF or drop a .glb here</div>
-          <button class="btn btn-primary" id="empty-open">Open file</button>
-        </div>
+
+        <div class="hud hud-gizmo" id="hud-gizmo" role="group" aria-label="Camera axes"></div>
+        <div class="hud hud-scale" id="hud-scale" hidden></div>
       </div>
-      <aside class="side-panel" aria-label="Model panels">
+
+      <aside class="float-panel float-panel-left glass" aria-label="Parts">
+        <div class="float-panel-header">
+          ${iconMarkup("parts")}
+          <span>Parts</span>
+          <span class="spacer"></span>
+          <button class="btn btn-ghost btn-icon" id="panel-parts-collapse" data-tip="Collapse ( [ )" aria-label="Collapse parts panel">${iconMarkup("panel-left")}</button>
+        </div>
+        <div class="float-panel-body">
+          <input class="input tree-search" id="tree-search" type="search" placeholder="Filter parts…" aria-label="Filter parts" />
+          <div id="tab-parts" class="part-tree" role="tree" aria-label="Part tree">
+            <div class="empty">Load a model to see its parts</div>
+          </div>
+        </div>
+      </aside>
+
+      <aside class="float-panel float-panel-right glass" aria-label="Inspector">
+        <div class="float-panel-header">
+          ${iconMarkup("info")}
+          <span>Inspector</span>
+          <span class="spacer"></span>
+          <button class="btn btn-ghost btn-icon" id="panel-inspector-collapse" data-tip="Collapse ( ] )" aria-label="Collapse inspector panel">${iconMarkup("panel-right")}</button>
+        </div>
         <div class="side-tabs tabs">
-          <button class="tab" data-tab="parts" aria-selected="true">Parts</button>
-          <button class="tab" data-tab="info" aria-selected="false">Info</button>
+          <button class="tab" data-tab="info" aria-selected="true">Info</button>
+          <button class="tab" data-tab="paint" aria-selected="false">Paint</button>
+          <button class="tab" data-tab="report" aria-selected="false">Report</button>
         </div>
-        <div id="tab-parts" class="part-tree" role="tree" aria-label="Part tree">
-          <div class="empty" style="padding:var(--sp-4)">Load a model to see its parts</div>
-        </div>
-        <div id="tab-info" class="info-panel" hidden>
-          <div class="info-grid" id="info-grid"></div>
-          <div class="paint-row">
-            <label for="paint-primary">Primary paint</label>
-            <input type="color" id="paint-primary" value="${DEFAULT_PAINTS.Primary}" />
+        <div class="float-panel-body">
+          <div id="tab-info" class="info-panel">
+            <div class="info-grid" id="info-grid"></div>
           </div>
-          <div class="paint-row">
-            <label for="paint-secondary">Secondary paint</label>
-            <input type="color" id="paint-secondary" value="${DEFAULT_PAINTS.Secondary}" />
+          <div id="tab-paint" class="info-panel" hidden>
+            <div class="paint-row">
+              <label for="paint-primary">Primary paint</label>
+              <input type="color" id="paint-primary" value="${DEFAULT_PAINTS.Primary}" />
+            </div>
+            <div class="paint-row">
+              <label for="paint-secondary">Secondary paint</label>
+              <input type="color" id="paint-secondary" value="${DEFAULT_PAINTS.Secondary}" />
+            </div>
           </div>
-          <div id="report-warnings"></div>
+          <div id="tab-report" class="info-panel" hidden>
+            <div id="report-warnings"></div>
+          </div>
         </div>
       </aside>
     </div>
   `;
 
+  // Panel collapse (M20, keyboard [ and ]) — the panel elements are needed
+  // early: the toolbar's Panels group and the header buttons share the state.
+  const leftPanel = root.querySelector(".float-panel-left") as HTMLElement;
+  const rightPanel = root.querySelector(".float-panel-right") as HTMLElement;
+  const togglePanel = (panel: HTMLElement) => {
+    // A hidden document freezes CSS transitions, so a panel that slides away
+    // would stay put. When the window is in the background the end state is
+    // applied without a transition.
+    const hidden = document.hidden;
+    if (hidden) panel.style.transition = "none";
+    panel.classList.toggle("collapsed");
+    if (hidden) {
+      void panel.offsetHeight; // flush the new transform into the layout
+      panel.style.transition = "";
+    }
+    viewer.invalidate();
+  };
+
+  // Panel toggle buttons and keyboard shortcuts.
+  root.querySelector("#panel-parts-collapse")?.addEventListener("click", () => togglePanel(leftPanel));
+  root.querySelector("#panel-inspector-collapse")?.addEventListener("click", () => togglePanel(rightPanel));
+  document.addEventListener("keydown", (ev) => {
+    if (ev.target instanceof HTMLInputElement) return;
+    if (ev.key === "[") togglePanel(leftPanel);
+    if (ev.key === "]") togglePanel(rightPanel);
+  });
+
+  // Toolbar groups (M8 stagger on load is implicit; groups are static).
+  const shadingGroup = root.querySelector('.toolbar-group[aria-label="Shading"]') as HTMLElement;
+  const overlayGroup = root.querySelector('.toolbar-group[aria-label="Overlays"]') as HTMLElement;
+  const makeToolBtn = (def: ToolDef): HTMLElement => {
+    const btn = document.createElement("button");
+    btn.className = "tool-btn";
+    btn.dataset.toggle = def.toggle;
+    btn.dataset.tip = def.tip;
+    btn.setAttribute("aria-pressed", String(!!def.defaultOn));
+    btn.setAttribute("aria-label", def.tip);
+    btn.innerHTML = iconMarkup(def.icon);
+    return btn;
+  };
+  for (const def of SHADING_TOOLS) shadingGroup.append(makeToolBtn(def));
+  for (const def of OVERLAY_TOOLS) overlayGroup.append(makeToolBtn(def));
+
+  // Camera preset group.
+  const cameraGroup = root.querySelector('.toolbar-group[aria-label="Camera"]') as HTMLElement;
+  for (const preset of CAMERA_PRESETS) {
+    const btn = document.createElement("button");
+    btn.className = "tool-btn";
+    btn.dataset.camera = preset.id;
+    btn.dataset.tip = preset.tip;
+    btn.setAttribute("aria-label", preset.tip);
+    btn.innerHTML = iconMarkup(preset.icon);
+    btn.addEventListener("click", () => {
+      if (preset.id === "frame") viewer.frameModel();
+      else viewer.setCameraPreset(preset.id);
+    });
+    cameraGroup.appendChild(btn);
+  }
+
+  // Panel toggles (4.3): toolbar buttons mirror the [ and ] shortcuts.
+  const panelsGroup = document.createElement("div");
+  panelsGroup.className = "toolbar-group";
+  panelsGroup.setAttribute("role", "group");
+  panelsGroup.setAttribute("aria-label", "Panels");
+  const makePanelToggle = (panel: HTMLElement, tip: string, icon: IconName, key: string) => {
+    const btn = document.createElement("button");
+    btn.className = "tool-btn";
+    btn.dataset.tip = `${tip} (${key})`;
+    btn.setAttribute("aria-label", tip);
+    btn.setAttribute("aria-pressed", String(!panel.classList.contains("collapsed")));
+    btn.innerHTML = iconMarkup(icon);
+    btn.addEventListener("click", () => {
+      panel.classList.toggle("collapsed");
+      btn.setAttribute("aria-pressed", String(!panel.classList.contains("collapsed")));
+    });
+    // Keep the pressed state in sync with the keyboard shortcut and the
+    // panel header's collapse button.
+    new MutationObserver(() => {
+      btn.setAttribute("aria-pressed", String(!panel.classList.contains("collapsed")));
+    }).observe(panel, { attributeFilter: ["class"] });
+    return btn;
+  };
+  panelsGroup.append(
+    makePanelToggle(leftPanel, "Parts panel", "panel-left", "["),
+    makePanelToggle(rightPanel, "Inspector panel", "panel-right", "]"),
+  );
+  (root.querySelector(".viewer-toolbar") as HTMLElement).insertBefore(panelsGroup, root.querySelector("#light-preset"));
+
+  // Axes gizmo (HUD): click an axis to snap the camera to it.
+  const gizmo = root.querySelector("#hud-gizmo") as HTMLElement;
+  gizmo.innerHTML = `<span class="gizmo-x">X</span><span class="gizmo-y">Y</span><span class="gizmo-z">Z</span>`;
+  gizmo.addEventListener("click", (ev) => {
+    const axis = (ev.target as HTMLElement).className.replace("gizmo-", "") as "x" | "y" | "z";
+    if (!["x", "y", "z"].includes(axis)) return;
+    const map = { x: "side", y: "top", z: "front" } as const;
+    viewer.setCameraPreset(map[axis]);
+  });
+
   const canvas = root.querySelector("#canvas") as HTMLCanvasElement;
   const fpsChip = document.querySelector("#status-fps") as HTMLElement | null;
   const fileStatus = document.querySelector("#status-file") as HTMLElement | null;
 
+  // 7.2: faster auto-disable — p95 frame time over 60 frames above 20ms for 1s.
+  const frameTimes: number[] = [];
+  let slowSince = 0;
+  let fastSince = 0;
+
   const viewer = new Viewer(canvas, {
     onStats: (fps) => {
+      // The fps chip follows the Show-fps setting: off, auto (below 55), always.
+      const mode = localStorage.getItem("vf-show-fps") ?? "off";
+      const show = mode === "always" || (mode === "auto" && fps < 55);
       if (fpsChip) {
-        fpsChip.hidden = false;
-        fpsChip.textContent = `${fps} fps`;
+        fpsChip.hidden = !show;
+        if (show) fpsChip.textContent = `${fps} fps`;
       }
 
-      // D18: in auto mode, drop the glass surfaces when the frame rate falls below 60.
       const glass = document.documentElement.dataset.glass ?? "auto";
-      if (glass === "auto") {
-        const low = fps < 60;
-        const current = document.documentElement.dataset.glassDisabled === "true";
-        if (low !== current) {
-          document.documentElement.dataset.glassDisabled = String(low);
+      if (glass !== "auto") return;
+      const frameMs = 1000 / Math.max(1, fps);
+      frameTimes.push(frameMs);
+      if (frameTimes.length > 60) frameTimes.shift();
+      if (frameTimes.length === 60) {
+        const sorted = [...frameTimes].sort((a, b) => a - b);
+        const p95 = sorted[Math.floor(sorted.length * 0.95)];
+        const now = performance.now();
+        const disabled = document.documentElement.dataset.glassDisabled === "true";
+        if (p95 > 20) {
+          slowSince = slowSince || now;
+          if (!disabled && now - slowSince > 1000) {
+            document.documentElement.dataset.glassDisabled = "true";
+          }
+        } else if (p95 < 14) {
+          fastSince = fastSince || now;
+          if (disabled && now - fastSince > 5000) {
+            delete document.documentElement.dataset.glassDisabled;
+          }
+        } else {
+          slowSince = 0;
+          fastSince = 0;
         }
       }
     },
-    onError: (msg) => toast(msg),
+    onError: (msg) => toast({ title: msg, kind: "error" }),
     onLoaded: (info) => renderInfo(info),
   });
 
@@ -122,9 +288,8 @@ export function renderViewerPage(root: HTMLElement): void {
   // while hidden, so it must be resized again when the page comes back.
   document.addEventListener("vf:page-shown", (e) => {
     if ((e as CustomEvent<{ page: string }>).detail?.page !== "viewer") return;
-    // The canvas lost its size while hidden; resize it back. The camera keeps
-    // the user's viewpoint (no auto-framing on tab switches).
     viewer.resize();
+    viewer.invalidate();
   });
 
   // Expose the viewer for diagnostics and automated checks.
@@ -163,13 +328,21 @@ export function renderViewerPage(root: HTMLElement): void {
       for (const t of root.querySelectorAll<HTMLButtonElement>(".tab")) {
         t.setAttribute("aria-selected", String(t === tab));
       }
-      (root.querySelector("#tab-parts") as HTMLElement).hidden = tab.dataset.tab !== "parts";
       (root.querySelector("#tab-info") as HTMLElement).hidden = tab.dataset.tab !== "info";
+      (root.querySelector("#tab-paint") as HTMLElement).hidden = tab.dataset.tab !== "paint";
+      (root.querySelector("#tab-report") as HTMLElement).hidden = tab.dataset.tab !== "report";
     });
   }
 
   // Part tree state
   let partRows: PartRowState[] = [];
+  let treeFilter = "";
+
+  const treeSearch = root.querySelector("#tree-search") as HTMLInputElement;
+  treeSearch.addEventListener("input", () => {
+    treeFilter = treeSearch.value.trim().toLowerCase();
+    renderPartTree();
+  });
 
   // Opening files
   const openViaBridge = async (): Promise<void> => {
@@ -180,10 +353,10 @@ export function renderViewerPage(root: HTMLElement): void {
         await load(res.glbUrl, res.fileName ?? "model");
         if (res.reportWarnings) showWarnings(res.reportWarnings);
       } else if (res.error) {
-        toast(res.error);
+        toast({ title: res.error, kind: "error" });
       }
     } catch (err) {
-      toast(err instanceof Error ? err.message : String(err));
+      toast({ title: err instanceof Error ? err.message : String(err), kind: "error" });
     }
   };
 
@@ -260,7 +433,7 @@ export function renderViewerPage(root: HTMLElement): void {
     // Browser fallback: only a blob URL is possible, so the file must be a glb.
     void openLocalGlbFile(file).then((r) => {
       if (r.ok && r.glbUrl) void load(r.glbUrl, file.name);
-      else if (r.error) toast(r.error);
+      else if (r.error) toast({ title: r.error, kind: "error" });
     });
   });
 
@@ -273,10 +446,10 @@ export function renderViewerPage(root: HTMLElement): void {
         void load(res.glbUrl, res.fileName ?? file.name);
         if (res.reportWarnings?.length) showWarnings(res.reportWarnings);
       } else if (res.error) {
-        toast(res.error);
+        toast({ title: res.error, kind: "error" });
       }
     } catch (err) {
-      toast(String(err));
+      toast({ title: String(err), kind: "error" });
     }
   }
   document.addEventListener("vf:open-path", (e) => {
@@ -294,7 +467,7 @@ export function renderViewerPage(root: HTMLElement): void {
         showWarnings(result.reportWarnings);
       }
     } else if (result.error) {
-      toast(result.error);
+      toast({ title: result.error, kind: "error" });
     }
   });
 
@@ -302,13 +475,13 @@ export function renderViewerPage(root: HTMLElement): void {
     const box = root.querySelector("#report-warnings") as HTMLElement;
     box.innerHTML = "";
     if (warnings.length === 0) {
-      box.innerHTML = `<div class="check-line status status-ok">${iconOk()}<span>No warnings</span></div>`;
+      box.innerHTML = `<div class="check-line status status-ok">${iconSized("check", "sm")}<span>No warnings</span></div>`;
       return;
     }
     for (const w of warnings) {
       const row = document.createElement("div");
       row.className = "report-row";
-      row.innerHTML = `${iconFor(w.level)}<span class="report-code">${escapeHtml(w.code)}</span>
+      row.innerHTML = `${levelIcon(w.level)}<span class="report-code">${escapeHtml(w.code)}</span>
         <span>${escapeHtml(w.message)}</span>`;
       box.appendChild(row);
     }
@@ -334,6 +507,23 @@ export function renderViewerPage(root: HTMLElement): void {
       val.textContent = String(v);
       grid.append(key, val);
     }
+
+    // HUD stats chip (tris, parts, textures).
+    const hud = root.querySelector("#hud-stats") as HTMLElement;
+    hud.hidden = false;
+    hud.innerHTML = `<span class="chip">${info.triangles.toLocaleString()} tris</span>
+      <span class="chip">${info.nodes.toLocaleString()} parts</span>
+      <span class="chip">${info.textures.toLocaleString()} textures</span>`;
+
+    // Scale bar (HUD): the model size in metres.
+    const scale = root.querySelector("#hud-scale") as HTMLElement;
+    const size = viewer.getModelSize();
+    if (size) {
+      scale.hidden = false;
+      const longest = Math.max(size.x, size.y, size.z);
+      scale.innerHTML = `<span class="scale-bar"></span><span class="text-faint">${longest.toFixed(2)} m</span>`;
+    }
+
     renderPartTree();
   }
 
@@ -357,8 +547,12 @@ export function renderViewerPage(root: HTMLElement): void {
       }));
     }
 
+    if (treeFilter) {
+      partRows = partRows.filter((r) => r.name.toLowerCase().includes(treeFilter));
+    }
+
     if (partRows.length === 0) {
-      treeEl.innerHTML = `<div class="empty" style="padding:var(--sp-4)">No parts</div>`;
+      treeEl.innerHTML = `<div class="empty">No parts</div>`;
       return;
     }
 
@@ -386,17 +580,14 @@ export function renderViewerPage(root: HTMLElement): void {
       byTag.get(label)!.items.push([base, byVariant.get(base)!]);
     }
 
-    const makeEye = (visible: boolean) => eyeIcon(visible);
-
     const makeTreeRow = (row: (typeof partRows)[number], indent: boolean): HTMLElement => {
       const el = document.createElement("div");
       el.className = "tree-row" + (indent ? " tree-row-child" : "") + (row.damaged ? " damaged" : "");
       el.setAttribute("role", "treeitem");
-      const badge = row.damaged
-        ? `<span class="tree-badge">dam</span>`
-        : "";
+      el.tabIndex = 0;
+      const badge = row.damaged ? `<span class="tree-badge">dam</span>` : "";
       el.innerHTML = `<span class="tree-name">${escapeHtml(row.name)}${badge}</span>
-        <button class="tree-eye" aria-label="Toggle visibility" title="Show or hide">${makeEye(row.visible)}</button>`;
+        <button class="tree-eye" aria-label="Toggle visibility" title="Show or hide">${eyeIcon(row.visible)}</button>`;
       el.addEventListener("click", () => {
         for (const other of treeEl.querySelectorAll(".tree-row")) other.classList.remove("selected");
         el.classList.add("selected");
@@ -406,11 +597,21 @@ export function renderViewerPage(root: HTMLElement): void {
         e.stopPropagation();
         row.visible = !row.visible;
         viewer.setPartVisible(row.name, row.visible);
-        (e.currentTarget as HTMLElement).innerHTML = makeEye(row.visible);
+        (e.currentTarget as HTMLElement).innerHTML = eyeIcon(row.visible);
         (e.currentTarget as HTMLElement).classList.toggle("off", !row.visible);
       });
       return el;
     };
+
+    // Keyboard navigation: ArrowUp/ArrowDown move between visible tree rows.
+    treeEl.addEventListener("keydown", (e) => {
+      if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+      e.preventDefault();
+      const rows = Array.from(treeEl.querySelectorAll<HTMLElement>(".tree-row"));
+      const idx = rows.indexOf(document.activeElement as HTMLElement);
+      const next = e.key === "ArrowDown" ? Math.min(rows.length - 1, idx + 1) : Math.max(0, idx - 1);
+      rows[next]?.focus();
+    });
 
     for (const label of tagOrder) {
       const group = byTag.get(label)!;
@@ -420,7 +621,7 @@ export function renderViewerPage(root: HTMLElement): void {
       const header = document.createElement("button");
       header.className = "tree-group-header";
       header.setAttribute("aria-expanded", "true");
-      header.innerHTML = `<svg class="icon tree-caret" style="width:12px;height:12px" viewBox="0 0 24 24" fill="none"><path d="M9 6l6 6-6 6"/></svg>
+      header.innerHTML = `${iconSized("caret", "sm")}
         <span>${escapeHtml(label)}</span>
         <span class="tree-count">${group.items.reduce((acc, [, rows]) => acc + rows.length, 0)}</span>`;
       const body = document.createElement("div");
@@ -428,7 +629,6 @@ export function renderViewerPage(root: HTMLElement): void {
       header.addEventListener("click", () => {
         const open = header.getAttribute("aria-expanded") === "true";
         header.setAttribute("aria-expanded", String(!open));
-        body.style.display = open ? "none" : "";
       });
       groupEl.append(header, body);
 
@@ -444,7 +644,7 @@ export function renderViewerPage(root: HTMLElement): void {
         const famHeader = document.createElement("button");
         famHeader.className = "tree-row tree-row-family";
         famHeader.setAttribute("aria-expanded", "true");
-        famHeader.innerHTML = `<svg class="icon tree-caret" style="width:12px;height:12px" viewBox="0 0 24 24" fill="none"><path d="M9 6l6 6-6 6"/></svg>
+        famHeader.innerHTML = `${iconSized("caret", "sm")}
           <span class="tree-name">${escapeHtml(base)}</span>
           <span class="tree-count">${rows.length}</span>`;
         const famBody = document.createElement("div");
@@ -452,7 +652,6 @@ export function renderViewerPage(root: HTMLElement): void {
         famHeader.addEventListener("click", () => {
           const open = famHeader.getAttribute("aria-expanded") === "true";
           famHeader.setAttribute("aria-expanded", String(!open));
-          famBody.style.display = open ? "none" : "";
         });
         family.append(famHeader, famBody);
         for (const row of rows) {
@@ -463,6 +662,9 @@ export function renderViewerPage(root: HTMLElement): void {
 
       treeEl.appendChild(groupEl);
     }
+
+    // M8: stagger-in the groups.
+    stagger([...treeEl.querySelectorAll(".tree-group")], 20, 12);
   }
 }
 
@@ -477,14 +679,10 @@ const PART_GROUP_LABELS: Record<string, string> = {
   misc: "Misc",
 };
 
-function eyeIcon(visible: boolean): string {
-  return visible
-    ? '<svg class="icon" style="width:14px;height:14px" viewBox="0 0 24 24" fill="none"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12z"/><circle cx="12" cy="12" r="2.5"/></svg>'
-    : '<svg class="icon" style="width:14px;height:14px" viewBox="0 0 24 24" fill="none"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12z"/><path d="M4 4l16 16"/></svg>';
-}
-
-function iconOk(): string {
-  return '<svg class="icon" style="width:14px;height:14px" viewBox="0 0 24 24" fill="none"><path d="M4 9l4 4 8-8"/></svg>';
+function levelIcon(level: string): string {
+  if (level === "Error") return iconSized("error", "sm");
+  if (level === "Warning") return iconSized("warn", "sm");
+  return iconSized("check", "sm");
 }
 
 /** Read a dropped file as base64 (fallback when the OS gives no path). */
@@ -499,35 +697,8 @@ async function fileToBase64(file: File): Promise<string> {
   return btoa(binary);
 }
 
-function iconFor(level: string): string {
-  if (level === "Error") {
-    return '<svg class="icon" style="width:14px;height:14px" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="8"/><path d="M9 9l6 6M15 9l-6 6"/></svg>';
-  }
-
-  if (level === "Warning") {
-    return '<svg class="icon" style="width:14px;height:14px" viewBox="0 0 24 24" fill="none"><path d="M12 4l9 16H3z"/><path d="M12 11v4"/></svg>';
-  }
-
-  return iconOk();
-}
-
 function escapeHtml(s: string): string {
   return s.replace(/[&<>"']/g, (c) =>
     ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c] ?? c,
   );
 }
-
-function toast(message: string): void {
-  const t = document.createElement("div");
-  t.className = "toast";
-  t.setAttribute("role", "status");
-  t.textContent = message;
-  t.style.position = "fixed";
-  t.style.bottom = "40px";
-  t.style.left = "50%";
-  t.style.translate = "-50% 0";
-  t.style.zIndex = "3000";
-  document.body.appendChild(t);
-  setTimeout(() => t.remove(), 4000);
-}
-

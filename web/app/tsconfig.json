@@ -13,5 +13,5 @@
     }
   },
   "include": ["src", "vite.config.ts"],
-    "types": ["node"]
+      "types": ["node", "vite/client"]
   }

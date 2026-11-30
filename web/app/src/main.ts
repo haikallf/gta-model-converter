@@ -1,11 +1,16 @@
 import "./styles/tokens.css";
 import "./styles/base.css";
+import "./styles/layout.css";
 import "./styles/app.css";
 import { renderViewerPage } from "./app/viewerPage.js";
 import { renderSettingsPage, type SettingsState } from "./app/settingsPage.js";
 import { renderStyleGuide } from "./styleguide/styleguide.js";
 import { runWizard } from "./app/wizard.js";
 import { bridge } from "./bridge/bridge.js";
+import { iconMarkup, type IconName } from "./icons/icons.js";
+import { openCommandPalette, registerShortcut, toast, type Command } from "./ui/overlay.js";
+import { slidingIndicator, exit, enter, kf, reduced, type ExitHandle } from "./ui/motion.js";
+import { appearance, session, applyAppearanceToDocument } from "./state/state.js";
 
 export type Page = "viewer" | "settings" | "styleguide";
 
@@ -14,28 +19,46 @@ export interface AppShell {
   el: HTMLElement;
 }
 
-const html = String.raw;
+/** Page registry (U7): the rail reads from this; deferred pages register later. */
+interface PageDef {
+  id: Page;
+  label: string;
+  icon: IconName;
+  devOnly?: boolean;
+}
 
-function shell(): string {
-  return html`
+const PAGES: PageDef[] = [
+  { id: "viewer", label: "Viewer", icon: "wireframe" },
+  { id: "settings", label: "Settings", icon: "settings" },
+  { id: "styleguide", label: "Style", icon: "palette", devOnly: true },
+];
+
+/**
+ * U1 rollout flag: `?ui=next` forces the new shell in the browser dev mode.
+ * The flag is removed in U9 once the overhaul is the only UI.
+ */
+function nextUiEnabled(): boolean {
+  return new URLSearchParams(window.location.search).get("ui") === "next";
+}
+
+/** The style guide is dev-only and never part of the production nav (4.1). */
+function styleGuideVisible(): boolean {
+  return import.meta.env.DEV || nextUiEnabled();
+}
+
+export function mountApp(root: HTMLElement): AppShell {
+  const html = String.raw;
+  root.innerHTML = html`
       <div class="app-shell">
-      <div class="titlebar" id="titlebar" style="display:none"></div>
       <div class="app-body">
-      <nav class="sidebar" aria-label="Main navigation">
-        <button class="sidebar-item" data-page="viewer" aria-current="page">
-          <svg class="icon" viewBox="0 0 24 24" fill="none"><path d="M4 8l8-4 8 4-8 4z"/><path d="M4 8v8l8 4 8-4V8"/><path d="M4 8l8 4 8-4"/></svg>
-          <span>Viewer</span>
-        </button>
-        <button class="sidebar-item" data-page="settings">
-          <svg class="icon" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.5 5.5l2 2M16.5 16.5l2 2M18.5 5.5l-2 2M7.5 16.5l-2 2"/></svg>
-          <span>Settings</span>
-        </button>
-        <button class="sidebar-item" data-page="styleguide" title="Style guide (dev)">
-          <svg class="icon" viewBox="0 0 24 24" fill="none"><path d="M12 4a8 8 0 1 0 .5 16c1.5 0 2-1 1.5-2s0-2 1.5-2H19a2 2 0 0 0 2-2 8 8 0 0 0-9-10z"/></svg>
-          <span>Style</span>
-        </button>
-        <div class="sidebar-footer">
-          <button class="btn btn-ghost" id="btn-open">Open file</button>
+      <nav class="rail" aria-label="Main navigation">
+        <div class="rail-pill" aria-hidden="true"></div>
+        ${PAGES.map((p) => railItem(p)).join("")}
+        <div class="rail-footer">
+          <button class="rail-item" data-page="__palette" data-tip="Command palette (Ctrl+K)" aria-label="Command palette">
+            ${iconMarkup("command")}
+            <span>Cmd</span>
+          </button>
         </div>
       </nav>
       <main id="page-root" class="page-root"></main>
@@ -48,10 +71,14 @@ function shell(): string {
       </footer>
       </div>
   `;
-}
 
-export function mountApp(root: HTMLElement): AppShell {
-  root.innerHTML = shell();
+  function railItem(p: PageDef): string {
+    const hidden = p.devOnly && !styleGuideVisible();
+    return `<button class="rail-item" data-page="${p.id}" ${hidden ? "hidden" : ""} data-tip="${p.label}">
+      ${iconMarkup(p.icon)}
+      <span>${p.label}</span>
+    </button>`;
+  }
 
   const pageRoot = root.querySelector("#page-root") as HTMLElement;
   const state: SettingsState = {};
@@ -59,46 +86,109 @@ export function mountApp(root: HTMLElement): AppShell {
   // Pages stay mounted: switching only toggles visibility, so the viewer keeps
   // its loaded model, camera position and part-tree state.
   const pages = new Map<Page, HTMLElement>();
-  for (const id of ["viewer", "settings", "styleguide"] as Page[]) {
+  for (const def of PAGES) {
+    if (def.devOnly && !styleGuideVisible()) continue;
     const el = document.createElement("div");
-    el.dataset.pageId = id;
+    el.dataset.pageId = def.id;
     el.style.display = "none";
     el.style.height = "100%";
     pageRoot.appendChild(el);
-    pages.set(id, el);
+    pages.set(def.id, el);
   }
   renderViewerPage(pages.get("viewer")!);
   renderSettingsPage(pages.get("settings")!, state);
-  renderStyleGuide(pages.get("styleguide")!);
+  if (styleGuideVisible()) renderStyleGuide(pages.get("styleguide")!);
+
+  // M4: sliding active pill on the rail.
+  const rail = root.querySelector(".rail") as HTMLElement;
+  const pill = root.querySelector(".rail-pill") as HTMLElement;
+  const indicator = slidingIndicator(rail, pill);
+
+  /** The in-flight page-exit animation, cancellable on a new navigation. */
+  let pendingExit: ExitHandle | null = null;
 
   const show = (page: Page) => {
-    for (const [id, el] of pages) {
-      el.style.display = id === page ? "" : "none";
+    const nextEl = pages.get(page);
+    if (!nextEl) return;
+
+    // A pending exit must never block a new navigation (rapid clicks, or an
+    // exit that was interrupted by a background tab).
+    pendingExit?.cancel();
+    pendingExit = null;
+
+    const currentEl = pageRoot.querySelector<HTMLElement>("[data-page-id]:not([style*='none'])");
+
+    // M6: out fade 80ms, in fade and rise 8px, 220ms. Viewer never unmounted.
+    const doShow = () => {
+      for (const [id, el] of pages) el.style.display = id === page ? "" : "none";
+      const btn = rail.querySelector(`.rail-item[data-page="${page}"]`) as HTMLElement | null;
+      if (btn) {
+        for (const b of rail.querySelectorAll(".rail-item")) b.setAttribute("aria-current", "false");
+        btn.setAttribute("aria-current", "page");
+        indicator.moveTo(btn);
+      }
+      if (!reduced()) enter(nextEl, kf.pageIn, { duration: 220 });
+      session.set({ currentPage: page });
+      // Let the page react to becoming visible again (the viewer canvas needs a
+      // resize after being hidden).
+      document.dispatchEvent(new CustomEvent("vf:page-shown", { detail: { page } }));
+    };
+
+    if (currentEl && currentEl !== nextEl && !reduced()) {
+      pendingExit = exit(currentEl, kf.pageOut, { duration: 80 });
+      pendingExit.then(() => {
+        pendingExit = null;
+        doShow();
+      });
+    } else {
+      doShow();
     }
-    for (const btn of root.querySelectorAll(".sidebar-item") as NodeListOf<HTMLElement>) {
-      const active = btn.dataset.page === page;
-      btn.setAttribute("aria-current", active ? "page" : "false");
-    }
-    // Let the page react to becoming visible again (the viewer canvas needs a
-    // resize after being hidden).
-    document.dispatchEvent(new CustomEvent("vf:page-shown", { detail: { page } }));
   };
 
-  for (const btn of root.querySelectorAll(".sidebar-item") as NodeListOf<HTMLButtonElement>) {
+  for (const btn of root.querySelectorAll<HTMLButtonElement>(".rail-item[data-page]")) {
     btn.addEventListener("click", () => show(btn.dataset.page as Page));
   }
 
-  // Window controls are native (WPF caption); the web layer has no title bar
-  // buttons anymore. The bridge method stays for compatibility.
-  const minimize = root.querySelector("#btn-minimize") as HTMLButtonElement | null;
-  const maximize = root.querySelector("#btn-maximize") as HTMLButtonElement | null;
-  const close = root.querySelector("#btn-close") as HTMLButtonElement | null;
-  minimize?.addEventListener("click", () => void bridge.windowAction("minimize"));
-  maximize?.addEventListener("click", () => void bridge.windowAction("maximize"));
-  close?.addEventListener("click", () => void bridge.windowAction("close"));
+  root.querySelector('.rail-item[data-page="__palette"]')?.addEventListener("click", () => openCommandPalette(paletteCommands()));
 
-  root.querySelector("#btn-open")?.addEventListener("click", () => {
-    void document.dispatchEvent(new CustomEvent("vf:open"));
+  registerShortcut({
+    id: "palette",
+    combo: "ctrl+k",
+    label: "Command palette",
+    run: () => openCommandPalette(paletteCommands()),
+  });
+
+  function paletteCommands(): Command[] {
+    const cmds: Command[] = PAGES.filter((p) => !p.devOnly || styleGuideVisible()).map((p) => ({
+      id: `go-${p.id}`,
+      label: `Go to ${p.label}`,
+      run: () => show(p.id),
+    }));
+    cmds.push({
+      id: "open",
+      label: "Open file",
+      hint: "Ctrl+O",
+      run: () => document.dispatchEvent(new CustomEvent("vf:open")),
+    });
+    cmds.push({
+      id: "toggle-theme",
+      label: "Toggle theme",
+      run: () => {
+        const cur = document.documentElement.dataset.theme ?? "dark";
+        const next = cur === "dark" ? "light" : "dark";
+        document.documentElement.dataset.theme = next;
+        localStorage.setItem("vf-theme", next);
+        appearance.set({ theme: next });
+      },
+    });
+    return cmds;
+  }
+
+  registerShortcut({
+    id: "open",
+    combo: "ctrl+o",
+    label: "Open file",
+    run: () => document.dispatchEvent(new CustomEvent("vf:open")),
   });
 
   document.addEventListener("vf:navigate", (ev) => {
@@ -108,6 +198,8 @@ export function mountApp(root: HTMLElement): AppShell {
   const theme = localStorage.getItem("vf-theme") ?? "dark";
   document.documentElement.dataset.theme = theme;
   document.documentElement.dataset.glass = localStorage.getItem("vf-glass") ?? "auto";
+  appearance.set({ theme: theme === "light" ? "light" : "dark" });
+  applyAppearanceToDocument();
 
   // The host settings win over the browser defaults (the app is the source of truth).
   if (bridge.available) {
@@ -115,11 +207,13 @@ export function mountApp(root: HTMLElement): AppShell {
       if (settings.theme) {
         document.documentElement.dataset.theme = settings.theme;
         localStorage.setItem("vf-theme", settings.theme);
+        appearance.set({ theme: settings.theme });
       }
 
       if (settings.glass) {
         document.documentElement.dataset.glass = settings.glass;
         localStorage.setItem("vf-glass", settings.glass);
+        appearance.set({ glass: settings.glass });
       }
     }).catch(() => undefined);
   }
@@ -188,8 +282,8 @@ async function refreshStatusBar(root: HTMLElement): Promise<void> {
   const el = root.querySelector("#status-checks") as HTMLElement | null;
   if (!el) return;
   if (!bridge.available) {
-    el.className = "status status-warn";
-    el.innerHTML = `<svg class="icon" viewBox="0 0 24 24" fill="none"><path d="M12 4l9 16H3z"/><path d="M12 11v4"/></svg> <span>Browser dev mode &middot; prerequisites checked in the app host</span>`;
+    el.className = "status status-warn status-breathe";
+    el.innerHTML = `${iconMarkup("warn")}<span class="status-dot"></span><span>Browser dev mode &middot; prerequisites checked in the app host</span>`;
     return;
   }
   try {
@@ -197,14 +291,11 @@ async function refreshStatusBar(root: HTMLElement): Promise<void> {
     const blocked = checks.filter((c) => c.level === "Blocked").length;
     const warn = checks.filter((c) => c.level === "Warning").length;
     const level = blocked > 0 ? "error" : warn > 0 ? "warn" : "ok";
-    const icon =
-      level === "ok"
-        ? '<svg class="icon" viewBox="0 0 24 24" fill="none"><path d="M4 9l4 4 8-8"/></svg>'
-        : '<svg class="icon" viewBox="0 0 24 24" fill="none"><path d="M12 4l9 16H3z"/><path d="M12 11v4"/></svg>';
+    const iconName = level === "ok" ? "check" : "warn";
     const label =
       blocked > 0 ? `${blocked} blocked` : warn > 0 ? `${warn} warnings` : "Prerequisites OK";
-    el.className = `status status-${level}`;
-    el.innerHTML = `${icon}<span>${label}</span>`;
+    el.className = `status status-${level}${level !== "ok" ? " status-breathe" : ""}`;
+    el.innerHTML = `${iconMarkup(iconName as IconName)}<span>${label}</span>`;
     el.title = checks.map((c) => `${c.code}: ${c.message}`).join("\n");
   } catch {
     el.className = "status status-warn";

@@ -8,8 +8,9 @@ import {
 } from "../src/styles/tokens.js";
 
 /**
- * C2.8: every token pair that carries meaning must meet WCAG AA.
+ * C2.8 + U1: every token pair that carries meaning must meet WCAG AA.
  * Body text needs 4.5:1, large text and UI parts (borders, icons) need 3:1.
+ * Pairs extend to the new Obsidian Studio surfaces and the accent (11-ui-revamp-plan.md S3.1).
  */
 
 interface Pair {
@@ -20,22 +21,23 @@ interface Pair {
 }
 
 const PAIRS: Pair[] = [
-  // Body and secondary text
+  // Body and secondary text on all four surfaces
   { name: "text on bg", fg: "text", bg: "bg", min: 4.5 },
-  { name: "text on bg-raised", fg: "text", bg: "bgRaised", min: 4.5 },
-  { name: "text on bg-sunken", fg: "text", bg: "bgSunken", min: 4.5 },
+  { name: "text on surface-1", fg: "text", bg: "surface1", min: 4.5 },
+  { name: "text on surface-2", fg: "text", bg: "surface2", min: 4.5 },
+  { name: "text on surface-3", fg: "text", bg: "surface3", min: 4.5 },
+  { name: "text on overlay", fg: "text", bg: "overlay", min: 4.5 },
   { name: "text-dim on bg", fg: "textDim", bg: "bg", min: 4.5 },
-  { name: "text-dim on bg-raised", fg: "textDim", bg: "bgRaised", min: 4.5 },
+  { name: "text-dim on surface-1", fg: "textDim", bg: "surface1", min: 4.5 },
+  { name: "text-dim on surface-2", fg: "textDim", bg: "surface2", min: 4.5 },
   { name: "text-faint on bg", fg: "textFaint", bg: "bg", min: 3 },
-  { name: "text-faint on bg-raised", fg: "textFaint", bg: "bgRaised", min: 3 },
-  // Accent (inverse button)
+  { name: "text-faint on surface-1", fg: "textFaint", bg: "surface1", min: 3 },
+  // Accent (inverse button): 4.5 as body-size text on the primary button
   { name: "accent-fg on accent", fg: "accentFg", bg: "accent", min: 4.5 },
   // Status tints: always paired with an icon and a label, but still need to read
-  { name: "status-warn on bg-raised", fg: "statusWarn", bg: "bgRaised", min: 3 },
-  { name: "status-error on bg-raised", fg: "statusError", bg: "bgRaised", min: 3 },
-  { name: "status-ok on bg-raised", fg: "statusOk", bg: "bgRaised", min: 3 },
-  // Borders are UI parts: 3:1
-  { name: "line-strong on bg", fg: "lineStrong", bg: "bg", min: 1.4 },
+  { name: "status-warn on surface-2", fg: "statusWarn", bg: "surface2", min: 3 },
+  { name: "status-error on surface-2", fg: "statusError", bg: "surface2", min: 3 },
+  { name: "status-ok on surface-2", fg: "statusOk", bg: "surface2", min: 3 },
 ];
 
 const THEMES: [string, ThemeTokens][] = [

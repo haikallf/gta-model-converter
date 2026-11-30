@@ -340,6 +340,7 @@ public sealed class MainWindow : Window, IDisposable
                 "runDoctor" => _engine.RunDoctor(),
                 "pickDirectory" => PickDirectory(),
                 "detectDefaults" => _engine.DetectDefaults(),
+                "revealInExplorer" => RevealInExplorer(args?.GetString()),
                 "windowAction" => WindowAction(args?.GetString()),
                 "log" => LogWeb(args?.GetString() ?? string.Empty),
                 _ => null,
@@ -460,6 +461,56 @@ public sealed class MainWindow : Window, IDisposable
             Title = "Choose folder",
         };
         return dialog.ShowDialog(this) is true ? dialog.FolderName : null;
+    }
+
+    /// <summary>Open Explorer on the given folder (or select the file inside it).</summary>
+    private bool RevealInExplorer(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            return false;
+        }
+
+        try
+        {
+            var full = Path.GetFullPath(path);
+            var target = Directory.Exists(full) ? full : Path.GetDirectoryName(full);
+            if (string.IsNullOrEmpty(target) || !Directory.Exists(target))
+            {
+                return false;
+            }
+
+            if (File.Exists(full))
+            {
+                // Select the file inside its folder.
+                using var explorer = new System.Diagnostics.Process
+                {
+                    StartInfo = new System.Diagnostics.ProcessStartInfo("explorer.exe", $"/select,\"{full}\"")
+                    {
+                        UseShellExecute = true,
+                    },
+                };
+                explorer.Start();
+            }
+            else
+            {
+                using var explorer = new System.Diagnostics.Process
+                {
+                    StartInfo = new System.Diagnostics.ProcessStartInfo("explorer.exe", $"\"{target}\"")
+                    {
+                        UseShellExecute = true,
+                    },
+                };
+                explorer.Start();
+            }
+
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Log($"reveal failed: {ex.Message}");
+            return false;
+        }
     }
 
     private bool WindowAction(string? action)

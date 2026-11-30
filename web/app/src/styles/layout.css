@@ -1,0 +1,225 @@
+/* Layout primitives and app shell (11-ui-revamp-plan.md §4.2).
+   Split, Dock, Stack, Row, Grid, Sheet, Scroll — no inline styles. */
+
+/* ---------- Layout primitives ---------- */
+
+.stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+
+.stack-tight { gap: var(--sp-1); }
+.stack-loose { gap: var(--sp-6); }
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+}
+
+.row-tight { gap: var(--sp-1); }
+
+.row-wrap {
+  flex-wrap: wrap;
+}
+
+.grid {
+  display: grid;
+  gap: var(--sp-3);
+}
+
+.spacer {
+  flex: 1;
+}
+
+.scroll {
+  overflow-y: auto;
+  min-height: 0;
+  flex: 1;
+}
+
+/* Split: resizable two-pane container (pointer handle drives --split). */
+.split {
+  display: grid;
+  grid-template-columns: var(--split-a, 1fr) 4px var(--split-b, 320px);
+  min-height: 0;
+  min-width: 0;
+}
+
+.split-handle {
+  grid-column: 2;
+  cursor: col-resize;
+  background: transparent;
+  border: none;
+  padding: 0;
+  margin: 0;
+  position: relative;
+}
+
+.split-handle::after {
+  content: "";
+  position: absolute;
+  inset: 0 1px;
+  border-radius: var(--r-chip);
+  background: transparent;
+  transition: background-color var(--dur-1) var(--ease-out);
+}
+
+.split-handle:hover::after,
+.split-handle:focus-visible::after {
+  background: var(--hairline-strong);
+}
+
+/* Dock: docked panel column (right). */
+.dock {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--surface-1);
+  border-left: 1px solid var(--hairline);
+}
+
+/* ---------- App shell (4.2) ---------- */
+
+.app-shell {
+  display: grid;
+  grid-template-rows: 1fr auto;
+  height: 100vh;
+  overflow: hidden;
+}
+
+.app-body {
+  display: grid;
+  grid-template-columns: 64px 1fr;
+  min-height: 0;
+  overflow: hidden;
+}
+
+/* ---------- Workspace rail (4.1) ---------- */
+
+.rail {
+  --rail-item-size: 52px;
+  --rail-pad: 6px;
+
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--sp-1);
+  padding: var(--sp-2) 0;
+  border-right: 1px solid var(--hairline);
+  background: var(--bg);
+  position: relative;
+}
+
+.rail-item {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  width: var(--rail-item-size);
+  height: var(--rail-item-size);
+  padding: 0;
+  border: none;
+  border-radius: var(--r-ctl);
+  background: none;
+  color: var(--text-faint);
+  font-size: var(--fs-11);
+  font-weight: 500;
+  cursor: pointer;
+  transition: color var(--dur-1) var(--ease-out);
+  z-index: 1;
+}
+
+.rail-item:hover {
+  color: var(--text-dim);
+}
+
+.rail-item[aria-current="page"] {
+  color: var(--text);
+}
+
+.rail-item .icon {
+  width: 20px;
+  height: 20px;
+}
+
+/* M4 sliding pill: one element moved with transform. */
+.rail-pill {
+  position: absolute;
+  left: var(--rail-pad);
+  top: 0;
+  width: var(--rail-item-size);
+  height: var(--rail-item-size);
+  border-radius: var(--r-ctl);
+  background: var(--accent-soft);
+  opacity: 0;
+  transform: translateY(0);
+  transition: opacity var(--dur-2) var(--ease-out);
+  z-index: 0;
+  pointer-events: none;
+  will-change: transform;
+}
+
+.rail-footer {
+  margin-top: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--sp-1);
+}
+
+/* ---------- Page root ---------- */
+
+.page-root {
+  display: grid;
+  grid-template-rows: minmax(0, 1fr);
+  min-height: 0;
+  min-width: 0;
+  overflow: hidden;
+}
+
+/* ---------- Status bar (4.2, 28px slim) ---------- */
+
+.statusbar {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  height: 28px;
+  padding: 0 var(--sp-3);
+  border-top: 1px solid var(--hairline);
+  font-size: var(--fs-11);
+  color: var(--text-dim);
+  background: var(--surface-1);
+  flex: none;
+}
+
+/* ---------- Density ---------- */
+
+[data-density="compact"] {
+  --sp-3: 8px;
+  --sp-4: 12px;
+  --sp-6: 16px;
+}
+
+/* ---------- Responsive (4.2) ---------- */
+
+@media (max-width: 800px) {
+  .app-body {
+    grid-template-columns: 52px 1fr;
+  }
+  .rail {
+    --rail-item-size: 44px;
+  }
+  .rail-item {
+    font-size: 0;
+    gap: 0;
+  }
+  .rail-item .icon {
+    width: 18px;
+    height: 18px;
+  }
+}

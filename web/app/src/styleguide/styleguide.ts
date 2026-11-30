@@ -1,95 +1,107 @@
-/** Style guide: every component and state, both themes. Dev check page (C2.7). */
+/** Style guide: every component and state, both themes. Dev check page (C2.7, U3). */
+
+import { iconMarkup, iconSized } from "../icons/icons.js";
+import { toast } from "../ui/overlay.js";
+import { openCommandPalette } from "../ui/overlay.js";
 
 const html = String.raw;
 
 export function renderStyleGuide(root: HTMLElement): void {
   root.innerHTML = html`
     <div class="styleguide">
-      <div style="display:flex;justify-content:space-between;align-items:center">
-        <h1 style="font-size:var(--fs-24);font-weight:600;margin:0">Style guide</h1>
+      <div class="row" class="row justify-between">
+        <h1 class="settings-page-title">Style guide</h1>
         <button class="btn" id="sg-theme">Toggle theme</button>
       </div>
 
       <section class="sg-section">
-        <h2 style="font-size:var(--fs-18);font-weight:600;margin:0">Colour tokens</h2>
-        <div class="sg-row">
-          <div class="sg-swatch" style="background:var(--bg)"><span>bg</span></div>
-          <div class="sg-swatch" style="background:var(--bg-raised)"><span>raised</span></div>
-          <div class="sg-swatch" style="background:var(--bg-sunken)"><span>sunken</span></div>
-          <div class="sg-swatch" style="background:var(--line)"><span>line</span></div>
-          <div class="sg-swatch" style="background:var(--text);color:var(--bg)"><span>text</span></div>
-          <div class="sg-swatch" style="background:var(--accent);color:var(--accent-fg)"><span>accent</span></div>
-          <div class="sg-swatch" style="background:var(--status-warn)"><span>warn</span></div>
-          <div class="sg-swatch" style="background:var(--status-error)"><span>error</span></div>
-          <div class="sg-swatch" style="background:var(--status-ok)"><span>ok</span></div>
-        </div>
+        <h2 class="settings-section-title">Colour tokens</h2>
+        <div class="sg-row" id="sg-swatches"></div>
       </section>
 
       <section class="sg-section">
-        <h2 style="font-size:var(--fs-18);font-weight:600;margin:0">Type scale</h2>
-        <div style="display:flex;flex-direction:column;gap:4px">
-          <span style="font-size:var(--fs-24);font-weight:600">24px Semibold — page title</span>
-          <span style="font-size:var(--fs-18);font-weight:600">18px Semibold — section title</span>
-          <span style="font-size:var(--fs-15);font-weight:500">15px Medium — emphasis</span>
-          <span style="font-size:var(--fs-13)">13px Regular — body (base)</span>
-          <span style="font-size:var(--fs-12);color:var(--text-dim)">12px — secondary</span>
-          <span style="font-size:var(--fs-11);color:var(--text-faint)">11px — hints</span>
-          <span class="mono" style="font-size:var(--fs-12)">mono — paths and codes</span>
+        <h2 class="settings-section-title">Type scale</h2>
+        <div class="stack-tight">
+          <span class="text-display">28px Semibold — display</span>
+          <span class="text-xl">20px Semibold — page title</span>
+          <span class="text-lg">16px Medium — section title</span>
+          <span class="text-md">14px Medium — emphasis</span>
+          <span class="text-base">13px Regular — body (base)</span>
+          <span class="text-sm text-dim">12px — secondary</span>
+          <span class="text-xs text-faint">11px — hints</span>
+          <span class="mono" class="text-sm">mono — paths and codes</span>
           <span class="tabular">Counts 0 1 2 3 4 5 6 7 8 9</span>
         </div>
       </section>
 
       <section class="sg-section">
-        <h2 style="font-size:var(--fs-18);font-weight:600;margin:0">Buttons</h2>
+        <h2 class="settings-section-title">Buttons</h2>
         <div class="sg-row">
           <button class="btn btn-primary">Primary</button>
           <button class="btn">Secondary</button>
           <button class="btn btn-ghost">Ghost</button>
+          <button class="btn btn-danger">Danger</button>
           <button class="btn" disabled>Disabled</button>
+          <button class="btn btn-icon" aria-label="Icon button">${iconSized("settings", "sm")}</button>
         </div>
       </section>
 
       <section class="sg-section">
-        <h2 style="font-size:var(--fs-18);font-weight:600;margin:0">Inputs and toggles</h2>
+        <h2 class="settings-section-title">Segmented control</h2>
         <div class="sg-row">
-          <input class="input" placeholder="Path placeholder" style="width:220px" />
+          <div class="segmented" role="radiogroup" aria-label="Segmented example">
+            <button class="segment" role="radio" aria-checked="true">Auto</button>
+            <button class="segment" role="radio" aria-checked="false">Reduced</button>
+            <button class="segment" role="radio" aria-checked="false">Off</button>
+          </div>
+        </div>
+      </section>
+
+      <section class="sg-section">
+        <h2 class="settings-section-title">Inputs and toggles</h2>
+        <div class="sg-row">
+          <input class="input" placeholder="Path placeholder" class="w-220" />
           <select class="select"><option>Select</option><option>B</option></select>
-          <div class="toggle" role="switch" aria-checked="true" aria-label="Example toggle"
-            tabindex="0" id="sg-toggle"></div>
+          <div class="toggle" role="switch" aria-checked="true" aria-label="Example toggle" tabindex="0" id="sg-toggle"></div>
+          <div class="toggle" role="switch" aria-checked="false" aria-label="Example toggle off" tabindex="0" id="sg-toggle-off"></div>
           <input type="color" value="#3F4B5B" aria-label="Colour" />
         </div>
       </section>
 
       <section class="sg-section">
-        <h2 style="font-size:var(--fs-18);font-weight:600;margin:0">Status (icon + label)</h2>
-        <div class="sg-row">
-          <span class="status status-ok">${iconCheck()} OK</span>
-          <span class="status status-warn">${iconWarn()} Warning</span>
-          <span class="status status-error">${iconError()} Blocked</span>
-        </div>
-      </section>
-
-      <section class="sg-section">
-        <h2 style="font-size:var(--fs-18);font-weight:600;margin:0">Report rows</h2>
-        <div class="card">
-          <div class="report-row">${iconWarn()}<span class="report-code">VF-GLTF-201</span><span>Diffuse texture not found; using base colour.</span></div>
-          <div class="report-row">${iconError()}<span class="report-code">VF-ERR-404</span><span>File could not be read.</span></div>
-          <div class="report-row">${iconCheck()}<span class="report-code">VF-GLTF-100</span><span>Exported glTF.</span></div>
-        </div>
-      </section>
-
-      <section class="sg-section">
-        <h2 style="font-size:var(--fs-18);font-weight:600;margin:0">Chips, toast, progress</h2>
+        <h2 class="settings-section-title">Chips, badges, status</h2>
         <div class="sg-row">
           <span class="chip">60 fps</span>
           <span class="chip">12,580 tris</span>
-          <div class="toast">Toast message</div>
-          <div class="progress" style="width:200px"><div class="progress-bar" style="width:60%"></div></div>
+          <span class="badge">dam</span>
+          <span class="status status-ok">${iconSized("check", "sm")} OK</span>
+          <span class="status status-warn status-breathe">${iconSized("warn", "sm")}<span class="status-dot"></span> Warning</span>
+          <span class="status status-error">${iconSized("error", "sm")} Blocked</span>
         </div>
       </section>
 
       <section class="sg-section">
-        <h2 style="font-size:var(--fs-18);font-weight:600;margin:0">Empty state</h2>
+        <h2 class="settings-section-title">Report rows</h2>
+        <div class="card">
+          <div class="report-row">${iconSized("warn", "sm")}<span class="report-code">VF-GLTF-201</span><span>Diffuse texture not found; using base colour.</span></div>
+          <div class="report-row">${iconSized("error", "sm")}<span class="report-code">VF-ERR-404</span><span>File could not be read.</span></div>
+          <div class="report-row">${iconSized("check", "sm")}<span class="report-code">VF-GLTF-100</span><span>Exported glTF.</span></div>
+        </div>
+      </section>
+
+      <section class="sg-section">
+        <h2 class="settings-section-title">Toast, progress, skeleton</h2>
+        <div class="sg-row">
+          <div class="toast"><span class="toast-title">Toast message</span></div>
+          <div class="progress w-200"><div class="progress-bar" style="transform:scaleX(0.6)"></div></div>
+          <div class="skeleton" class="w-120 h-16"></div>
+          <button class="btn" id="sg-toast">Fire toast</button>
+          <button class="btn" id="sg-palette">Open palette</button>
+        </div>
+      </section>
+
+      <section class="sg-section">
+        <h2 class="settings-section-title">Empty state</h2>
         <div class="card">
           <div class="empty">
             <div class="empty-title">No model loaded</div>
@@ -99,9 +111,18 @@ export function renderStyleGuide(root: HTMLElement): void {
       </section>
 
       <section class="sg-section">
-        <h2 style="font-size:var(--fs-18);font-weight:600;margin:0">Liquid glass (surface demo)</h2>
+        <h2 class="settings-section-title">Glass (surface demo)</h2>
         <div class="sg-row">
-          <div class="glass" style="padding:var(--sp-4);border-radius:var(--r-float)">Glass surface</div>
+          <div class="glass sg-glass">Glass surface</div>
+        </div>
+      </section>
+
+      <section class="sg-section">
+        <h2 class="settings-section-title">Icons</h2>
+        <div class="sg-row">
+          ${["cube", "car", "convert", "batch", "report", "library", "settings", "search", "command", "bell", "brush", "ruler", "chart", "keyboard", "wizard", "external", "copy", "drop"]
+            .map((n) => `<span class="chip" title="${n}">${iconMarkup(n as Parameters<typeof iconMarkup>[0])}</span>`)
+            .join("")}
         </div>
       </section>
     </div>
@@ -114,25 +135,57 @@ export function renderStyleGuide(root: HTMLElement): void {
     localStorage.setItem("vf-theme", next);
   });
 
-  const tg = root.querySelector("#sg-toggle") as HTMLElement;
-  tg.addEventListener("click", () => {
-    const on = tg.getAttribute("aria-checked") !== "true";
-    tg.setAttribute("aria-checked", String(on));
-  });
-  tg.addEventListener("keydown", (e) => {
-    if (e.key === " " || e.key === "Enter") {
-      e.preventDefault();
-      tg.click();
+  // Colour swatches are built from the live token values, so the guide always
+  // shows what the app actually renders.
+  const swatchRow = root.querySelector("#sg-swatches") as HTMLElement | null;
+  if (swatchRow) {
+    const tokens: [string, string][] = [
+      ["bg", "--bg"],
+      ["surface-1", "--surface-1"],
+      ["surface-2", "--surface-2"],
+      ["surface-3", "--surface-3"],
+      ["overlay", "--overlay"],
+      ["accent", "--accent"],
+      ["warn", "--status-warn"],
+      ["error", "--status-error"],
+      ["ok", "--status-ok"],
+    ];
+    for (const [label, token] of tokens) {
+      const sw = document.createElement("div");
+      sw.className = "sg-swatch";
+      sw.style.background = `var(${token})`;
+      if (token === "--accent") sw.style.color = "var(--accent-fg)";
+      sw.appendChild(document.createTextNode(label));
+      swatchRow.appendChild(sw);
     }
-  });
+  }
+
+  for (const id of ["#sg-toggle", "#sg-toggle-off"]) {
+    const tg = root.querySelector(id) as HTMLElement | null;
+    if (!tg) continue;
+    tg.addEventListener("click", () => {
+      const on = tg.getAttribute("aria-checked") !== "true";
+      tg.setAttribute("aria-checked", String(on));
+    });
+    tg.addEventListener("keydown", (e) => {
+      if (e.key === " " || e.key === "Enter") {
+        e.preventDefault();
+        tg.click();
+      }
+    });
+  }
+
+  root.querySelector("#sg-toast")?.addEventListener("click", () =>
+    toast({ title: "Toast message", detail: "with a detail line", kind: "ok" }),
+  );
+
+  root.querySelector("#sg-palette")?.addEventListener("click", () =>
+    openCommandPalette([
+      { id: "a", label: "Go to Viewer", run: () => undefined },
+      { id: "b", label: "Open file", hint: "Ctrl+O", run: () => undefined },
+      { id: "c", label: "Toggle theme", run: () => undefined },
+    ]),
+  );
 }
 
-function iconCheck(): string {
-  return '<svg class="icon" style="width:14px;height:14px" viewBox="0 0 24 24" fill="none"><path d="M4 9l4 4 8-8"/></svg>';
-}
-function iconWarn(): string {
-  return '<svg class="icon" style="width:14px;height:14px" viewBox="0 0 24 24" fill="none"><path d="M12 4l9 16H3z"/><path d="M12 11v4"/></svg>';
-}
-function iconError(): string {
-  return '<svg class="icon" style="width:14px;height:14px" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="8"/><path d="M9 9l6 6M15 9l-6 6"/></svg>';
-}
+

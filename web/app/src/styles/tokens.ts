@@ -1,14 +1,24 @@
 /* Colour tokens mirrored from web/app/src/styles/tokens.css.
    The CSS file stays the source of truth for the UI; this mirror lets the
-   contrast test (C2.8) run without a browser.
+   contrast test run without a browser.
+
+   The accent is oklch(0.74 0.15 var(--hue)) in dark and oklch(0.55 0.17
+   var(--hue)) in light; the default hue is 265 (indigo). Hex equivalents here
+   are sRGB conversions of that default hue so the contrast test can use the
+   same WCAG math.
  */
+
+/** sRGB conversion of oklch(0.74 0.15 265) — dark accent. */
+const ACCENT_DARK = "#7B76F5";
+/** sRGB conversion of oklch(0.55 0.17 265) — light accent. */
+const ACCENT_LIGHT = "#6B5BE8";
 
 export interface ThemeTokens {
   bg: string;
-  bgRaised: string;
-  bgSunken: string;
-  line: string;
-  lineStrong: string;
+  surface1: string;
+  surface2: string;
+  surface3: string;
+  overlay: string;
   text: string;
   textDim: string;
   textFaint: string;
@@ -20,31 +30,31 @@ export interface ThemeTokens {
 }
 
 export const DARK: ThemeTokens = {
-  bg: "#0A0A0A",
-  bgRaised: "#111111",
-  bgSunken: "#070707",
-  line: "#222222",
-  lineStrong: "#333333",
-  text: "#EDEDED",
-  textDim: "#A1A1A1",
-  textFaint: "#6B6B6B",
-  accent: "#FFFFFF",
-  accentFg: "#000000",
+  bg: "#09090B",
+  surface1: "#101013",
+  surface2: "#16161A",
+  surface3: "#1D1D22",
+  overlay: "#232329",
+  text: "#F2F2F4",
+  textDim: "#A6A6AE",
+  textFaint: "#74747D",
+  accent: ACCENT_DARK,
+  accentFg: "#0A0A0C",
   statusWarn: "#C9A66B",
   statusError: "#D07A7A",
-  statusOk: "#9AA39A",
+  statusOk: "#7FA98A",
 };
 
 export const LIGHT: ThemeTokens = {
-  bg: "#FAFAFA",
-  bgRaised: "#FFFFFF",
-  bgSunken: "#F2F2F2",
-  line: "#E4E4E4",
-  lineStrong: "#CFCFCF",
-  text: "#111111",
-  textDim: "#5C5C5C",
-  textFaint: "#8A8A8A",
-  accent: "#000000",
+  bg: "#F6F6F7",
+  surface1: "#FFFFFF",
+  surface2: "#FFFFFF",
+  surface3: "#F0F0F2",
+  overlay: "#FFFFFF",
+  text: "#111114",
+  textDim: "#55555D",
+  textFaint: "#80808A",
+  accent: ACCENT_LIGHT,
   accentFg: "#FFFFFF",
   statusWarn: "#8A6A2B",
   statusError: "#A33B3B",

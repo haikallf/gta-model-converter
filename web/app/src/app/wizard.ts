@@ -1,4 +1,6 @@
 import { bridge, type BridgeCheckResult, type BridgeSettings } from "../bridge/bridge.js";
+import { iconSized } from "../icons/icons.js";
+import { enter, exit, kf, reduced } from "../ui/motion.js";
 
 const html = String.raw;
 
@@ -69,9 +71,9 @@ export interface WizardResult {
 }
 
 /**
- * First-run wizard: one step per directory, auto-detected with confirmation,
- * browse button, live validation through the Doctor. The wizard never blocks the
- * app: the user can skip a step and the feature is disabled with a reason.
+ * First-run wizard (4.5): full-screen split. Left progress rail with the steps,
+ * right content. The wizard never blocks the app: the user can skip a step and
+ * the feature is disabled with a reason.
  */
 export function runWizard(
   container: HTMLElement,
@@ -82,21 +84,31 @@ export function runWizard(
   let checks: BridgeCheckResult[] = [];
 
   container.innerHTML = html`
-    <div class="dialog-backdrop" id="wizard-backdrop">
-      <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="wizard-title">
+    <div class="wizard">
+      <div class="wizard-rail">
+        <div class="wizard-brand">
+          <span class="wizard-brand-mark">${iconSized("cube", "lg")}</span>
+          <span class="wizard-brand-name">VehicleForge</span>
+        </div>
+        <div class="wizard-progress"><div class="wizard-progress-fill" id="wizard-progress"></div></div>
+        <div class="wizard-steps" id="wizard-steps"></div>
+        <div class="spacer"></div>
+        <button class="btn btn-ghost" id="wizard-skip">Skip setup</button>
+      </div>
+      <div class="wizard-content">
         <div id="wizard-body"></div>
-        <div style="display:flex;gap:var(--sp-2);justify-content:space-between;margin-top:var(--sp-6)">
-          <button class="btn btn-ghost" id="wizard-skip">Skip setup</button>
-          <div style="display:flex;gap:var(--sp-2)">
-            <button class="btn" id="wizard-back">Back</button>
-            <button class="btn btn-primary" id="wizard-next">Next</button>
-          </div>
+        <div class="row">
+          <button class="btn" id="wizard-back">Back</button>
+          <span class="spacer"></span>
+          <button class="btn btn-primary" id="wizard-next">Next</button>
         </div>
       </div>
     </div>
   `;
 
   const body = container.querySelector("#wizard-body") as HTMLElement;
+  const stepsEl = container.querySelector("#wizard-steps") as HTMLElement;
+  const progressEl = container.querySelector("#wizard-progress") as HTMLElement;
   const nextBtn = container.querySelector("#wizard-next") as HTMLButtonElement;
   const backBtn = container.querySelector("#wizard-back") as HTMLButtonElement;
   const skipBtn = container.querySelector("#wizard-skip") as HTMLButtonElement;
@@ -119,30 +131,52 @@ export function runWizard(
     }
   }
 
+  function renderSteps(): void {
+    stepsEl.innerHTML = "";
+    WIZARD_STEPS.forEach((step, i) => {
+      const item = document.createElement("div");
+      item.className = "wizard-step-item";
+      if (i === index) item.classList.add("current");
+      else if (i < index) item.classList.add("done");
+      const mark = i < index ? iconSized("check", "sm") : `<span class="wizard-step-dot"></span>`;
+      item.innerHTML = `${mark}<span>${escapeHtml(step.label)}</span>`;
+      stepsEl.appendChild(item);
+    });
+    const ratio = WIZARD_STEPS.length > 1 ? index / (WIZARD_STEPS.length - 1) : 1;
+    progressEl.style.transform = `scaleX(${ratio})`;
+  }
+
   async function render(): Promise<void> {
     const step = currentStep();
     const detected = draft[step.key] ?? "";
     const check = checkFor(step.checkCode);
 
+    const previous = body.firstElementChild as HTMLElement | null;
+    if (previous && !reduced()) {
+      await exit(previous, kf.pageOut, { duration: 80 });
+    }
+
     body.innerHTML = html`
       <div class="wizard-step">
-        <div style="font-size:var(--fs-12);color:var(--text-faint)">
-          Step ${index + 1} of ${WIZARD_STEPS.length}
-        </div>
-        <h2 id="wizard-title" style="font-size:var(--fs-18);font-weight:600;margin:0">${step.label}</h2>
-        <p class="wizard-hint" style="margin:0">${step.hint}</p>
+        <div class="wizard-eyebrow">Step ${index + 1} of ${WIZARD_STEPS.length}</div>
+        <h1 id="wizard-title" class="wizard-title">${step.label}</h1>
+        <p class="wizard-hint">${step.hint}</p>
         <label class="path-input field">
           <span class="field-label">Folder</span>
-          <input class="input" id="wizard-path" style="width:100%" value="${detected}"
+          <input class="input" id="wizard-path" value="${detected}"
             placeholder="Paste a path or use Browse" />
         </label>
         <div class="check-line" id="wizard-check"></div>
-        <div style="display:flex;gap:var(--sp-2)">
+        <div class="row">
           <button class="btn" id="wizard-browse">Browse</button>
           <button class="btn" id="wizard-detect">Auto-detect</button>
         </div>
       </div>
     `;
+
+    const stepEl = body.firstElementChild as HTMLElement;
+    if (stepEl && !reduced()) enter(stepEl, kf.pageIn, { duration: 220 });
+    renderSteps();
 
     const input = body.querySelector("#wizard-path") as HTMLInputElement;
     const checkLine = body.querySelector("#wizard-check") as HTMLElement;
@@ -201,6 +235,7 @@ export function runWizard(
 
     nextBtn.textContent = index === WIZARD_STEPS.length - 1 ? "Finish" : "Next";
     backBtn.disabled = index === 0;
+    input.focus();
   }
 
   nextBtn.addEventListener("click", async () => {
@@ -228,13 +263,9 @@ export function runWizard(
 }
 
 function levelIcon(level?: string): string {
-  if (level === "Blocked") {
-    return '<svg class="icon" style="width:14px;height:14px" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="8"/><path d="M9 9l6 6M15 9l-6 6"/></svg>';
-  }
-  if (level === "Warning") {
-    return '<svg class="icon" style="width:14px;height:14px" viewBox="0 0 24 24" fill="none"><path d="M12 4l9 16H3z"/><path d="M12 11v4"/></svg>';
-  }
-  return '<svg class="icon" style="width:14px;height:14px" viewBox="0 0 24 24" fill="none"><path d="M4 9l4 4 8-8"/></svg>';
+  if (level === "Blocked") return iconSized("error", "sm");
+  if (level === "Warning") return iconSized("warn", "sm");
+  return iconSized("check", "sm");
 }
 
 function escapeHtml(s: string): string {
