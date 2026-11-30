@@ -81,6 +81,12 @@ public sealed class PrerequisiteChecks
     /// <summary>Self-test hook the Rage wrapper registers at startup (keeps Core free of CodeWalker).</summary>
     public static Func<string, string?>? CodeWalkerSelfTest { get; set; }
 
+    /// <summary>Reports whether the loaded CodeWalker build can convert to Enhanced (Gen9).</summary>
+    public static Func<bool?>? Gen9SupportCheck { get; set; }
+
+    /// <summary>Reports which CodeWalker build is actually loaded (path).</summary>
+    public static Func<string?>? LoadedBuildInfo { get; set; }
+
     private sealed class P1CodeWalker(IFileSystem fs) : IPrerequisiteCheck
     {
         public string Id => "P1";
@@ -110,7 +116,31 @@ public sealed class PrerequisiteChecks
                     "The DLL may be an incompatible build or its SharpDX files are missing.");
             }
 
-            return Ok(path);
+            // The Enhanced conversion needs a Gen9-capable build (CodeWalker master).
+            var gen9 = Gen9SupportCheck is { } check ? check() : null;
+            var loaded = LoadedBuildInfo is { } info ? info() : null;
+            var details = new Dictionary<string, string>();
+            if (loaded is { Length: > 0 })
+            {
+                details["loaded from"] = loaded;
+            }
+
+            if (gen9 is not null)
+            {
+                details["Enhanced (Gen9) support"] = gen9.Value ? "available" : "not available";
+            }
+
+            if (gen9 == false)
+            {
+                return new(Level.Warning, "PRE-P1-NO-GEN9",
+                    $"CodeWalker at '{path}' works for V Legacy, but has no Enhanced (Gen9) support; " +
+                    "the Legacy → Enhanced conversion is unavailable.",
+                    "Point the CodeWalker setting at a build of CodeWalker master (it must contain " +
+                    "CodeWalker.Core.Utils.Gen9Converter), or build it from source.",
+                    details);
+            }
+
+            return new(Level.Ok, "PRE-P1-OK", $"CodeWalker found at '{path}' and the self-test passed.", Details: details);
         }
 
         private static CheckResult Missing(string message, string? fix = null) =>
@@ -177,10 +207,36 @@ public sealed class PrerequisiteChecks
 
             var hasExe = fs.FileExists(Path.Combine(path, "GTA5_Enhanced.exe"));
             var hasRpf = fs.FileExists(Path.Combine(path, "common.rpf")) && fs.FileExists(Path.Combine(path, "x64a.rpf"));
-            if (hasExe && hasRpf)
-                return new(Level.Ok, "PRE-P3-OK", $"Enhanced install detected at '{path}'.");
+            if (!hasExe || !hasRpf)
+            {
+                return new(Level.Warning, "PRE-P3-INVALID", $"'{path}' does not look like an Enhanced install (missing GTA5_Enhanced.exe / common.rpf / x64a.rpf).");
+            }
 
-            return new(Level.Warning, "PRE-P3-INVALID", $"'{path}' does not look like an Enhanced install (missing GTA5_Enhanced.exe / common.rpf / x64a.rpf).");
+            // Mod loader layout (doc 09): the Enhanced install uses NVE + onigiri.
+            var hasNve = fs.FileExists(Path.Combine(path, "NVE.asi"));
+            var hasOnigiri = fs.FileExists(Path.Combine(path, "onigiri.asi"));
+            var packsFolder = Path.Combine(path, "onigiri", "dlcpacks");
+            var hasPacks = fs.DirectoryExists(packsFolder);
+            var packCount = hasPacks ? Directory.GetDirectories(packsFolder).Length : 0;
+            var details = new Dictionary<string, string>
+            {
+                ["NVE.asi"] = hasNve ? "found" : "missing",
+                ["onigiri.asi"] = hasOnigiri ? "found" : "missing",
+                ["onigiri\\dlcpacks"] = hasPacks ? $"{packCount} pack(s)" : "missing",
+            };
+
+            if (hasNve && hasOnigiri && hasPacks)
+            {
+                return new(Level.Ok, "PRE-P3-OK",
+                    $"Enhanced install detected at '{path}' (mod-ready, {packCount} add-on pack(s)).",
+                    Details: details);
+            }
+
+            // The install itself is valid; only the mod loader is missing, which
+            // matters when add-on packs are installed (not for file production).
+            return new(Level.Ok, "PRE-P3-OK",
+                $"Enhanced install detected at '{path}' (no mod loader found: add-on packs cannot be installed).",
+                Details: details);
         }
     }
 

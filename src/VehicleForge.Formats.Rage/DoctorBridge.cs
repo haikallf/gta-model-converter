@@ -23,10 +23,17 @@ public static class DoctorBridge
         _registered = true;
         PrerequisiteChecks.CodeWalkerSelfTest = path =>
         {
-            // Resolve exactly the way the readers will, so the check is truthful.
-            var settings = new Settings { CodeWalkerPath = path };
-            return CodeWalkerRuntime.TryLoad(settings);
+            // Load through the normal resolution (the app-local copy first, then the
+            // configured folder): that is the build the app will actually use.
+            // P1 already verified that the configured folder holds the DLL.
+            return CodeWalkerRuntime.TryLoad();
         };
+        PrerequisiteChecks.Gen9SupportCheck = () =>
+        {
+            var error = CodeWalkerRuntime.TryLoad();
+            return error is null ? CodeWalkerRuntime.IsGen9Available : null;
+        };
+        PrerequisiteChecks.LoadedBuildInfo = () => CodeWalkerRuntime.Location;
     }
 }
 #endif
