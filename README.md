@@ -60,12 +60,32 @@ dotnet run --project src\VehicleForge.Cli\VehicleForge.Cli.csproj -- preview <mo
 # Prerequisite checks (game folders, output folder, .NET, disk space)
 dotnet run --project src\VehicleForge.Cli\VehicleForge.Cli.csproj -- doctor [--json]
 
-# Settings (stored in %APPDATA%\VehicleForge\settings.json)
-dotnet run --project src\VehicleForge.Cli\VehicleForge.Cli.csproj -- config show
-dotnet run --project src\VehicleForge.Cli\VehicleForge.Cli.csproj -- config set output <path>
+# Round-trip a V Legacy .yft (read, write, re-read, compare)
+dotnet run --project src\VehicleForge.Cli\VehicleForge.Cli.csproj -- roundtrip <model.yft>
+
+# Convert SA -> GTA V Legacy (template-merge: stock V .yft is the skeleton/physics template)
+dotnet run --project src\VehicleForge.Cli\VehicleForge.Cli.csproj -- convert <model.dff> --to legacy --out <dir> [--target sultan] [--profile car-2door|car-4door] [--overrides <file.json>] [--name <name>] [--report <file.json>]
+
+# Convert V Legacy -> V Enhanced (Gen9)
+dotnet run --project src\VehicleForge.Cli\VehicleForge.Cli.csproj -- convert <model.yft> --to enhanced --mode replace --out <dir>
+
+# Pack an Enhanced vehicle as an onigiri add-on
+dotnet run --project src\VehicleForge.Cli\VehicleForge.Cli.csproj -- pack <model.yft> --name <pack> --model <model> [--meta <folder>] [--register]
 ```
 
 Exit codes: 0 success, 1 fatal error, 2 completed with report errors.
+
+### SA → V Legacy mapping data (`data\mappings\`)
+
+- `profiles\car-2door.json`, `profiles\car-4door.json` — vehicle profiles: required
+  bones, optional bones, wheel names, default offsets. Schema: `name`, `kind`,
+  `driverSide`, `wheels`, `requiredBones`, `optionalBones`, `defaults`
+  (`wheelRadius`, `bodyBottomZ`, `seatHeight`).
+- `frames-sa-to-v.json` — SA frame name → `{ "tag": <IR SemanticTag>, "bone": <V bone name>, "splitByX": <right-side bone> }`.
+- Per-model overrides (the `--overrides` file): same schema as
+  `frames-sa-to-v.json` (`"frames": { ... }`); entries win over the built-in map.
+  Use it to classify model-specific frame names (e.g. `"petrolcap"`) or to remap
+  a frame to a different V bone.
 
 ## Layout
 
