@@ -223,7 +223,7 @@ public sealed class DffReader : IVehicleReader
 
     private sealed class GeometryData
     {
-        public required Mesh Mesh { get; init; }
+        public required List<Mesh> Meshes { get; init; }
 
         public required List<string> TextureNames { get; init; }
     }
@@ -380,26 +380,13 @@ public sealed class DffReader : IVehicleReader
             return null;
         }
 
-        // Material split: group triangles per material id so each sub-mesh has one material.
-        var meshName = $"geometry_{index}";
-        var mesh = new Mesh
-        {
-            Name = meshName,
-            Positions = positions,
-            Indices = indices,
-            Normals = normals,
-            UV0 = uv0,
-            UV1 = uv1,
-            Source = new SourceInfo(path, meshName),
-        };
-
         // Read materials from the geometry's MaterialList child.
         var materialList = geometry.Children.FirstOrDefault(c => c.Id == ChunkIds.MaterialList);
         var textureNames = new List<string>();
+        var materialIndices = new List<int>();
         if (materialList is not null)
         {
-            var materialIndex = ReadMaterialList(vehicle, materialList, textureNames, index, path, report);
-            mesh.MaterialIndex = materialIndex;
+            materialIndices = ReadMaterialList(vehicle, materialList, textureNames, index, path, report);
         }
 
         // Extensions on the geometry: Bin Mesh PLG, Skin, etc.
@@ -420,16 +407,66 @@ public sealed class DffReader : IVehicleReader
             }
         }
 
-        return new GeometryData { Mesh = mesh, TextureNames = textureNames };
+        // SA geometries are material-split: every triangle carries a material id.
+        // Split into one mesh per material so each panel gets its own texture.
+        var meshes = new List<Mesh>();
+        var usedMaterials = matIds.Select((m, i) => (m, i))
+            .Where(x => x.m < materialIndices.Count)
+            .GroupBy(x => x.m)
+            .OrderBy(g => g.Key)
+            .ToList();
+
+        if (usedMaterials.Count == 0)
+        {
+            // No material ids (or no material list): keep a single mesh.
+            meshes.Add(new Mesh
+            {
+                Name = $"geometry_{index}",
+                Positions = positions,
+                Indices = indices,
+                Normals = normals,
+                UV0 = uv0,
+                UV1 = uv1,
+                MaterialIndex = materialIndices.Count > 0 ? materialIndices[0] : -1,
+                Source = new SourceInfo(path, $"geometry_{index}"),
+            });
+        }
+        else
+        {
+            foreach (var group in usedMaterials)
+            {
+                var splitIndices = new List<int>(group.Count() * 3);
+                foreach (var (_, triIndex) in group)
+                {
+                    splitIndices.Add(indices[triIndex * 3]);
+                    splitIndices.Add(indices[triIndex * 3 + 1]);
+                    splitIndices.Add(indices[triIndex * 3 + 2]);
+                }
+
+                meshes.Add(new Mesh
+                {
+                    Name = $"geometry_{index}_mat{group.Key}",
+                    Positions = positions,
+                    Indices = splitIndices,
+                    Normals = normals,
+                    UV0 = uv0,
+                    UV1 = uv1,
+                    MaterialIndex = materialIndices[group.Key],
+                    Source = new SourceInfo(path, $"geometry_{index}_mat{group.Key}"),
+                });
+            }
+        }
+
+        return new GeometryData { Meshes = meshes, TextureNames = textureNames };
     }
 
-    private int ReadMaterialList(Vehicle vehicle, ChunkParser.ParsedChunk materialList, List<string> textureNames, int geometryIndex, string path, Report report)
+    private List<int> ReadMaterialList(Vehicle vehicle, ChunkParser.ParsedChunk materialList, List<string> textureNames, int geometryIndex, string path, Report report)
     {
         var structChunk = materialList.Children.FirstOrDefault(c => c.Id == ChunkIds.Struct);
         if (structChunk is null)
         {
             report.Error("VF-DFF-501", $"MaterialList of geometry {geometryIndex} has no struct.", path);
-            return -1;
+            return [];
         }
 
         var materialCount = BinaryPrimitives.ReadInt32LittleEndian(structChunk.Content.AsSpan(0, 4));
@@ -439,14 +476,14 @@ public sealed class DffReader : IVehicleReader
             report.Warn("VF-DFF-502", $"MaterialList says {materialCount} materials, found {materials.Length} (geometry {geometryIndex}).", path);
         }
 
-        var firstIndex = -1;
+        var indices = new List<int>(materials.Length);
         foreach (var materialChunk in materials)
         {
             var materialIndex = ReadMaterial(vehicle, materialChunk, textureNames, geometryIndex, path, report);
-            firstIndex = firstIndex == -1 ? materialIndex : firstIndex;
+            indices.Add(materialIndex);
         }
 
-        return firstIndex;
+        return indices;
     }
 
     private int ReadMaterial(Vehicle vehicle, ChunkParser.ParsedChunk material, List<string> textureNames, int geometryIndex, string path, Report report)
@@ -459,10 +496,12 @@ public sealed class DffReader : IVehicleReader
         }
 
         var s = structChunk.Content;
-        // Material struct: flags(4), unused(4), color RGBA (4 bytes, A B G R order), unused(4),
-        // specular/ambient(2), diffuse(2), uvMatrix... total 32 bytes header + texture count.
-        var color = s.Length >= 16
-            ? new Vector4(s[12] / 255f, s[13] / 255f, s[14] / 255f, s[15] / 255f)
+        // Material struct (verified, 28 bytes): flags(4), unused(4), colour RGBA(4) at
+        // offset 8, unused(4), ambient f32, specular f32, diffuse f32.
+        // SA stores colours as ABGR-ish bytes; alpha 0 means "fully opaque" there,
+        // but would make the surface invisible in glTF, so treat 0 as opaque.
+        var sourceColor = s.Length >= 12
+            ? new Vector4(s[8] / 255f, s[9] / 255f, s[10] / 255f, s[11] == 0 ? 1f : s[11] / 255f)
             : Vector4.One;
 
         var materialName = "material";
@@ -501,11 +540,17 @@ public sealed class DffReader : IVehicleReader
             }
         }
 
+        // SA materials are all named "material"; give each a unique name so exporters
+        // (and viewers) keep them apart instead of merging them.
+        var uniqueName = textureName is { Length: > 0 }
+            ? $"{materialName}:{textureName}"
+            : $"{materialName}:{geometryIndex}";
+
         var irMaterial = new Material
         {
-            Name = materialName,
-            BaseColor = color,
-            Source = new SourceInfo(path, materialName),
+            Name = uniqueName,
+            BaseColor = sourceColor,
+            Source = new SourceInfo(path, uniqueName),
         };
         if (textureName is not null)
         {
@@ -575,22 +620,24 @@ public sealed class DffReader : IVehicleReader
             return;
         }
 
-        // Mesh name combines the frame and geometry: wheels re-use the "wheel" geometry across frames.
-        var mesh = geometry.Mesh;
-        var meshName = $"{frameName}/{mesh.Name}";
-        var newMesh = new Mesh
+        // Mesh names combine the frame and geometry: wheels re-use the "wheel" geometry across frames.
+        foreach (var source in geometry.Meshes)
         {
-            Name = meshName,
-            Positions = mesh.Positions,
-            Indices = mesh.Indices,
-            Normals = mesh.Normals,
-            Colors = mesh.Colors,
-            UV0 = mesh.UV0,
-            UV1 = mesh.UV1,
-            MaterialIndex = mesh.MaterialIndex,
-            Source = mesh.Source,
-        };
-        part.Meshes.Add(newMesh);
+            var meshName = $"{frameName}/{source.Name}";
+            var newMesh = new Mesh
+            {
+                Name = meshName,
+                Positions = source.Positions,
+                Indices = source.Indices,
+                Normals = source.Normals,
+                Colors = source.Colors,
+                UV0 = source.UV0,
+                UV1 = source.UV1,
+                MaterialIndex = source.MaterialIndex,
+                Source = source.Source,
+            };
+            part.Meshes.Add(newMesh);
+        }
     }
 
     /// <summary>

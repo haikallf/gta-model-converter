@@ -186,7 +186,6 @@ public sealed class GltfExporter
 
         var baseColor = material.BaseColor;
         var channel = builder.UseChannel(KnownChannel.BaseColor);
-        channel.Parameters.CombinedVector = new Vector4(baseColor.X, baseColor.Y, baseColor.Z, baseColor.W);
 
         if (material.Textures.Diffuse is { } diffuseName)
         {
@@ -194,15 +193,33 @@ public sealed class GltfExporter
                 string.Equals(t.Name, diffuseName, StringComparison.OrdinalIgnoreCase));
             if (texture is not null)
             {
-                var image = SharpGLTF.Materials.ImageBuilder.From(
-                    new SharpGLTF.Memory.MemoryImage(PngEncoder.EncodeRgba(texture.Width, texture.Height, texture.Pixels)),
-                    texture.Name + ".png");
-                channel.UseTexture().WithPrimaryImage(image);
+                try
+                {
+                    var image = SharpGLTF.Materials.ImageBuilder.From(
+                        new SharpGLTF.Memory.MemoryImage(PngEncoder.EncodeRgba(texture.Width, texture.Height, texture.Pixels)),
+                        texture.Name + ".png");
+                    channel.UseTexture().WithPrimaryImage(image);
+
+                    // glTF multiplies baseColorFactor with the texture. SA material colours
+                    // are shader-side tints (often near-black), so keep the factor white
+                    // for textured materials and use the colour only for untextured ones.
+                    channel.Parameters.CombinedVector = Vector4.One;
+                }
+                catch (Exception ex)
+                {
+                    report.Warn("VF-GLTF-200", $"Could not attach texture '{diffuseName}': {ex.Message}", material.Name);
+                    channel.Parameters.CombinedVector = new Vector4(baseColor.X, baseColor.Y, baseColor.Z, baseColor.W);
+                }
             }
             else
             {
                 report.Warn("VF-GLTF-201", $"Diffuse texture '{diffuseName}' not found in texture set; using base colour.", material.Name);
+                channel.Parameters.CombinedVector = new Vector4(baseColor.X, baseColor.Y, baseColor.Z, baseColor.W);
             }
+        }
+        else
+        {
+            channel.Parameters.CombinedVector = new Vector4(baseColor.X, baseColor.Y, baseColor.Z, baseColor.W);
         }
 
         if (material.Flags.HasFlag(MaterialFlags.DoubleSided))
