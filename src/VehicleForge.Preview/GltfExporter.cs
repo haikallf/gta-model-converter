@@ -68,46 +68,40 @@ public sealed class GltfExporter
                 ? nodeBuilders[part.BoneIndex]
                 : null;
 
-            // A damaged part is not bound to the intact bone node: it needs its own node
-            // so the viewer can toggle it independently.
-            if (part.State == PartState.Damaged)
+            // Both variants get their own child node under the bone node: the frame
+            // transform is inherited and each variant can be toggled independently.
+            // The name is the frame name for both; SharpGLTF dedupes duplicates and
+            // the tree/pairing logic reads vfVariantBase from the extras instead.
+            if (part.State == PartState.Damaged || node is not null)
             {
-                var damagedNode = new NodeBuilder(part.Name);
-                damagedNode.Extras = new System.Text.Json.Nodes.JsonObject
+                var variantNode = new NodeBuilder(part.Name);
+                variantNode.Extras = new System.Text.Json.Nodes.JsonObject
                 {
-                    ["vfPartState"] = "Damaged",
+                    ["vfPartState"] = part.State == PartState.Damaged ? "Damaged" : "Intact",
                     ["vfPartName"] = part.Name,
                     ["vfVariantBase"] = Core.Mapping.FrameNameMap.VariantBaseName(part.Name),
                 };
                 foreach (var mesh in partMeshes)
                 {
-                    scene.AddRigidMesh(BuildMesh(mesh, materialBuilders, report), damagedNode);
+                    scene.AddRigidMesh(BuildMesh(mesh, materialBuilders, report), variantNode);
                 }
 
+                node!.AddNode(variantNode);
                 continue;
             }
 
-            if (node is not null)
+            foreach (var mesh in partMeshes)
             {
-                node.Extras = new System.Text.Json.Nodes.JsonObject
+                // Part without a bone: a standalone root node.
+                var looseNode = new NodeBuilder(part.Name);
+                looseNode.Extras = new System.Text.Json.Nodes.JsonObject
                 {
                     ["vfPartState"] = "Intact",
                     ["vfPartName"] = part.Name,
                     ["vfVariantBase"] = Core.Mapping.FrameNameMap.VariantBaseName(part.Name),
                 };
-            }
-
-            foreach (var mesh in partMeshes)
-            {
-                var meshBuilder = BuildMesh(mesh, materialBuilders, report);
-                if (node is not null)
-                {
-                    scene.AddRigidMesh(meshBuilder, node);
-                }
-                else
-                {
-                    scene.AddRigidMesh(meshBuilder, new NodeBuilder(part.Name));
-                }
+                scene.AddRigidMesh(BuildMesh(mesh, materialBuilders, report), looseNode);
+                scene.AddNode(looseNode);
             }
         }
 

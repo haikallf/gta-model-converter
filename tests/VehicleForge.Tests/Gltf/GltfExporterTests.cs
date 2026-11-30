@@ -97,9 +97,17 @@ public class GltfExporterTests
         {
             exporter.Export(BuildVehicle(), path, report);
             var model = SharpGLTF.Schema2.ModelRoot.ParseGLB(File.ReadAllBytes(path));
-            var wheel = model.LogicalNodes.Single(n => n.Name == "wheel_lf_dummy");
-            Assert.NotNull(wheel.VisualParent);
-            Assert.Equal("chassis", wheel.VisualParent.Name);
+
+            // The frame node ("wheel_lf_dummy") holds the mesh under a variant child.
+            var frame = model.LogicalNodes.First(n => n.Name == "wheel_lf_dummy");
+            Assert.NotNull(frame.VisualParent);
+            Assert.Equal("chassis", frame.VisualParent.Name);
+
+            // The mesh lives in a child node that carries the part metadata.
+            var variant = model.LogicalNodes.FirstOrDefault(c =>
+                c.VisualParent?.Name == "wheel_lf_dummy"
+                && (c.Extras?.ToString() ?? string.Empty).Contains("Intact", StringComparison.Ordinal));
+            Assert.NotNull(variant);
         }
         finally
         {
@@ -118,6 +126,42 @@ public class GltfExporterTests
             exporter.Export(BuildVehicle(), path, report);
             var model = SharpGLTF.Schema2.ModelRoot.ParseGLB(File.ReadAllBytes(path));
             Assert.NotEmpty(model.LogicalImages);
+        }
+        finally
+        {
+            File.Delete(path);
+        }
+    }
+
+    [Fact]
+    public void Export_DamagedVariantIsUnderTheBoneSoItInheritsTheTransform()
+    {
+        // Regression: the damaged node used to be a root node, so it rendered at the
+        // origin (in the middle of the car) instead of at its frame.
+        var vehicle = BuildVehicle();
+        var damaged = new Part { Name = "chassis_dam", BoneIndex = 0, State = PartState.Damaged };
+        damaged.Meshes.Add(new Mesh
+        {
+            Name = "body-dam",
+            Positions = [new(0, 0, 0), new(1, 0, 0), new(0, 1, 0)],
+            Indices = [0, 1, 2],
+            MaterialIndex = 0,
+        });
+        vehicle.AddPart(damaged);
+
+        var report = new Report();
+        var path = Path.Combine(Path.GetTempPath(), $"vf-test-{Guid.NewGuid():N}.glb");
+        try
+        {
+            new GltfExporter().Export(vehicle, path, report);
+            var model = SharpGLTF.Schema2.ModelRoot.ParseGLB(File.ReadAllBytes(path));
+
+            var damagedNode = model.LogicalNodes.FirstOrDefault(n => n.Name.StartsWith("chassis_dam", StringComparison.Ordinal));
+            Assert.NotNull(damagedNode);
+
+            // It must have a visual parent (the frame node), not be a root node.
+            Assert.NotNull(damagedNode!.VisualParent);
+            Assert.Contains("Damaged", damagedNode.Extras?.ToString() ?? string.Empty, StringComparison.Ordinal);
         }
         finally
         {
