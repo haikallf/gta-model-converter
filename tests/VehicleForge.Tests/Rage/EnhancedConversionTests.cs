@@ -150,4 +150,35 @@ public class AddonTemplateTests
         Assert.Contains("GROUP_STARTUP", xml, StringComparison.Ordinal);
         Assert.Contains("vf_test_AUTOGEN", xml, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void DlcListRegistration_AddsTheItemAndKeepsABackup()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), $"vf-dlclist-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(dir);
+        var listPath = Path.Combine(dir, "dlclist.xml");
+        File.WriteAllText(listPath, "<dlcList><Items>\n  <Item>dlcpacks:/other/</Item>\n</Items></dlcList>");
+
+        try
+        {
+            var report = new Report();
+            var added = EnhancedAddonPacker.RegisterInDlcList(listPath, "vf_test", report);
+
+            Assert.True(added);
+            var text = File.ReadAllText(listPath);
+            Assert.Contains("<Item>dlcpacks:/vf_test/</Item>", text, StringComparison.Ordinal);
+            Assert.Contains("<Item>dlcpacks:/other/</Item>", text, StringComparison.Ordinal);
+            Assert.True(File.Exists(listPath + ".bak"), "the original list must be backed up");
+
+            // Registering twice must not duplicate the entry.
+            var second = EnhancedAddonPacker.RegisterInDlcList(listPath, "vf_test", report);
+            Assert.False(second);
+            Assert.Single(
+                File.ReadAllLines(listPath).Where(l => l.Contains("dlcpacks:/vf_test/", StringComparison.Ordinal)));
+        }
+        finally
+        {
+            Directory.Delete(dir, recursive: true);
+        }
+    }
 }
