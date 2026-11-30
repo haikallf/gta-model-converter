@@ -56,19 +56,32 @@ export function mountApp(root: HTMLElement): AppShell {
   const pageRoot = root.querySelector("#page-root") as HTMLElement;
   const state: SettingsState = {};
 
+  // Pages stay mounted: switching only toggles visibility, so the viewer keeps
+  // its loaded model, camera position and part-tree state.
+  const pages = new Map<Page, HTMLElement>();
+  for (const id of ["viewer", "settings", "styleguide"] as Page[]) {
+    const el = document.createElement("div");
+    el.dataset.pageId = id;
+    el.style.display = "none";
+    el.style.height = "100%";
+    pageRoot.appendChild(el);
+    pages.set(id, el);
+  }
+  renderViewerPage(pages.get("viewer")!);
+  renderSettingsPage(pages.get("settings")!, state);
+  renderStyleGuide(pages.get("styleguide")!);
+
   const show = (page: Page) => {
-    pageRoot.replaceChildren();
-    if (page === "viewer") {
-      renderViewerPage(pageRoot);
-    } else if (page === "settings") {
-      renderSettingsPage(pageRoot, state);
-    } else {
-      renderStyleGuide(pageRoot);
+    for (const [id, el] of pages) {
+      el.style.display = id === page ? "" : "none";
     }
     for (const btn of root.querySelectorAll(".sidebar-item") as NodeListOf<HTMLElement>) {
       const active = btn.dataset.page === page;
       btn.setAttribute("aria-current", active ? "page" : "false");
     }
+    // Let the page react to becoming visible again (the viewer canvas needs a
+    // resize after being hidden).
+    document.dispatchEvent(new CustomEvent("vf:page-shown", { detail: { page } }));
   };
 
   for (const btn of root.querySelectorAll(".sidebar-item") as NodeListOf<HTMLButtonElement>) {

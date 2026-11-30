@@ -360,25 +360,40 @@ export class Viewer {
   }
 
   /**
-   * SA ships an intact and a damaged variant of the same part. The exporter marks
-   * damaged nodes with the `vfPartState` extra; when the toggle is off the damaged
-   * node is hidden so the intact one shows through.
+   * SA ships an intact and a damaged variant of the same part. The game swaps
+   * them; the preview must too: with the toggle on, the damaged variant replaces
+   * the intact one instead of drawing both overlapping.
    */
   private applyDamageState(showDamaged: boolean): void {
     if (!this.model) return;
-    const intactBases = new Set<string>();
+    const intactByBase = new Map<string, THREE.Object3D[]>();
     const damagedNodes: { node: THREE.Object3D; base?: string }[] = [];
 
     this.model.traverse((obj) => {
       const state = obj.userData?.vfPartState as string | undefined;
       const variantBase = obj.userData?.vfVariantBase as string | undefined;
-      if (state === "Intact" && variantBase) intactBases.add(variantBase);
+      if (state === "Intact" && variantBase) {
+        const list = intactByBase.get(variantBase) ?? [];
+        list.push(obj);
+        intactByBase.set(variantBase, list);
+      }
       if (state === "Damaged") damagedNodes.push({ node: obj, base: variantBase });
     });
 
+    const damagedBases = new Set<string>();
+    for (const { base } of damagedNodes) {
+      if (base) damagedBases.add(base);
+    }
+
+    for (const [base, nodes] of intactByBase) {
+      // Only swap when a damaged variant exists for this part.
+      const swapped = showDamaged && damagedBases.has(base);
+      for (const n of nodes) n.visible = !swapped;
+    }
+
     for (const { node, base } of damagedNodes) {
       // A damaged variant with no intact counterpart stays visible in both modes.
-      const hasIntact = base ? intactBases.has(base) : false;
+      const hasIntact = base ? intactByBase.has(base) : false;
       node.visible = showDamaged || !hasIntact;
     }
   }

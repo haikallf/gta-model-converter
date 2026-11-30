@@ -70,15 +70,16 @@ export function renderSettingsPage(root: HTMLElement, state: SettingsState): voi
 
   const fields = KEYS.map((def) => {
     const wrap = document.createElement("div");
-    wrap.className = "path-row";
+    wrap.className = "settings-card";
     wrap.innerHTML = html`
       <label class="path-input field">
         <span class="field-label">${def.label}</span>
-        <input class="input" data-key="${def.key}" style="width:100%" value="${settings[def.key] ?? ""}"
-          placeholder="${def.hint}" />
+        <input class="input" data-key="${def.key}" value="${settings[def.key] ?? ""}"
+          placeholder="Not set" />
+        <span class="settings-hint">${def.hint}</span>
       </label>
       <button class="btn" data-browse="${def.key}">Browse</button>
-      <div class="check-line" data-check="${def.key}"></div>
+      <div class="check-line" data-check="${def.key}" style="grid-column:1/-1"></div>
     `;
     section.appendChild(wrap);
     return { def, wrap };

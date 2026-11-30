@@ -3,6 +3,7 @@ import {
   buildPartList,
   classifyPart,
   computeStats,
+  groupParts,
   isDamaged,
   isLod,
   pairDamageVariants,
@@ -146,5 +147,35 @@ describe("pairDamageVariants", () => {
   it("ignores parts without a damaged variant", () => {
     const pairs = pairDamageVariants(["chassis_dummy"]);
     expect(pairs.size).toBe(0);
+  });
+});
+
+describe("groupParts", () => {
+  it("groups wheels together under one label", () => {
+    const groups = groupParts(["wheel_lf_dummy", "wheel_rf_dummy", "chassis_dummy"]);
+    const wheels = groups.find((g) => g.label === "Wheels");
+    expect(wheels?.members).toEqual(["wheel_lf_dummy", "wheel_rf_dummy"]);
+  });
+
+  it("merges bonnet and boot into one group", () => {
+    const groups = groupParts(["bonnet_dummy", "boot_dummy"]);
+    const group = groups.find((g) => g.label === "Bonnet & Boot");
+    expect(group?.members).toEqual(["bonnet_dummy", "boot_dummy"]);
+  });
+
+  it("keeps the first-appearance order of groups", () => {
+    const groups = groupParts(["door_lf_dummy", "chassis", "wheel_lf_dummy"]);
+    expect(groups.map((g) => g.label)).toEqual(["Doors", "Chassis", "Wheels"]);
+  });
+
+  it("marks a group holding a variant family", () => {
+    const groups = groupParts(["bonnet_dummy", "bonnet_dam"]);
+    const group = groups.find((g) => g.label === "Bonnet & Boot");
+    expect(group?.multiVariant).toBe(true);
+  });
+
+  it("does not mark a group of plain parts", () => {
+    const groups = groupParts(["chassis", "wheel_lf_dummy"]);
+    expect(groups.find((g) => g.label === "Chassis")?.multiVariant).toBe(false);
   });
 });

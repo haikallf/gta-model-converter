@@ -114,6 +114,82 @@ export function pairDamageVariants(names: string[]): Map<string, string> {
   return pairs;
 }
 
+/** A collapsible group in the part tree. */
+export interface PartTreeGroup {
+  /** Display name of the group, e.g. "Bonnet" for bonnet_dummy + bonnet_dam. */
+  label: string;
+  /** All node names in this group, in file order. */
+  members: string[];
+  /** True when the group holds more than one variant of the same part. */
+  multiVariant: boolean;
+}
+
+const GROUP_LABELS: Record<PartTag, string> = {
+  chassis: "Chassis",
+  wheel: "Wheels",
+  door: "Doors",
+  bonnet: "Bonnet & Boot",
+  boot: "Bonnet & Boot",
+  bumper: "Bumpers",
+  light: "Lights",
+  glass: "Glass",
+  misc: "Misc",
+};
+
+/** Merge two tree groups when they share a sidebar section. */
+function mergeKeyFor(tag: PartTag): PartTag {
+  if (tag === "boot") return "bonnet";
+  return tag;
+}
+
+/**
+ * Group part names into collapsible tree groups: by part tag first (Wheels,
+ * Doors, Bumpers, ...) and by variant base second, so bonnet_dummy and
+ * bonnet_dam sit together under one expandable node.
+ */
+export function groupParts(
+  names: string[],
+  variantBase: (name: string) => string = variantBaseName,
+): PartTreeGroup[] {
+  const byVariant = new Map<string, string[]>();
+  const order: string[] = [];
+  for (const name of names) {
+    const base = variantBase(name);
+    if (!byVariant.has(base)) {
+      byVariant.set(base, []);
+      order.push(base);
+    }
+    byVariant.get(base)!.push(name);
+  }
+
+  // Group the variant bases under their part tag, keeping first-appearance order.
+  const tagOrder: PartTag[] = [];
+  const byTag = new Map<PartTag, { label: string; members: string[] }>();
+  for (const base of order) {
+    const tag = mergeKeyFor(classifyPart(base));
+    const primary = base === "wheel" ? "wheel" : classifyPart(base);
+    const key = mergeKeyFor(primary);
+    if (!byTag.has(key)) {
+      tagOrder.push(key);
+      byTag.set(key, { label: GROUP_LABELS[key] ?? key, members: [] });
+    }
+    byTag.get(key)!.members.push(...byVariant.get(base)!);
+  }
+
+  return tagOrder.map((tag) => {
+    const entry = byTag.get(tag)!;
+    // Within a tag, multi-variant parts get their own subgroup via the base name;
+    // single parts stay flat. We expose the tag group; per-part expansion comes
+    // from grouping members by variant base at render time.
+    return {
+      label: entry.label,
+      members: entry.members,
+      multiVariant: entry.members.some((n) => variantBase(n) !== n),
+    };
+  });
+}
+
+
 /** Build the flat part list from node names for the part tree UI. */
 export function buildPartList(nodes: SceneNode[]): PartGroup[] {
   const out: PartGroup[] = [];

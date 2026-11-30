@@ -1,7 +1,6 @@
-/**
- * Colour tokens mirrored from web/app/src/styles/tokens.css.
- * The CSS file stays the source of truth for the UI; this mirror lets the
- * contrast test (C2.8) run without a browser.
+/* Colour tokens mirrored from web/app/src/styles/tokens.css.
+   The CSS file stays the source of truth for the UI; this mirror lets the
+   contrast test (C2.8) run without a browser.
  */
 
 export interface ThemeTokens {
