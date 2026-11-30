@@ -246,14 +246,17 @@ public static class SyntheticVehicle
         WriteFloat3(content, new Vector3(0, 0, 0));
         WriteFloatBytes(content, 2f);
 
+        // Vertices are written in the raw DFF mesh convention (the reader applies the
+        // cyclic permutation (f0,f1,f2) -> (z,x,y) when reading), so we write the
+        // inverse permutation (y,z,x) of the intended IR-space vector.
         foreach (var p in positions)
         {
-            WriteFloat3(content, p);
+            WriteFloat3(content, new Vector3(p.Y, p.Z, p.X));
         }
 
         foreach (var n in normals)
         {
-            WriteFloat3(content, n);
+            WriteFloat3(content, new Vector3(n.Y, n.Z, n.X));
         }
 
         // MaterialList child: one material with a texture reference.

@@ -334,12 +334,19 @@ public sealed class DffReader : IVehicleReader
 
         // Morph target 0: bounding sphere (16 bytes), then positions, then normals.
         pos += 16; // sphere
+
+        // Axis convention (verified empirically against a real SA vehicle DFF):
+        // the mesh vertex components are stored such that reading them in file order
+        // (f0,f1,f2) and treating them as (x,y,z) yields a 120-degree-rotated model;
+        // the cyclic permutation (f0,f1,f2) -> (z,x,y) restores the frame convention
+        // (X = right, Y = forward, Z = up). Same permutation applies to normals.
+        // Open question: confirm against a second sample vehicle (see PROGRESS.md).
         for (var i = 0; i < numVertices; i++)
         {
-            var x = BinaryPrimitives.ReadSingleLittleEndian(s.AsSpan(pos, 4));
-            var y = BinaryPrimitives.ReadSingleLittleEndian(s.AsSpan(pos + 4, 4));
-            var z = BinaryPrimitives.ReadSingleLittleEndian(s.AsSpan(pos + 8, 4));
-            positions.Add(new Vector3(x, y, z));
+            var a = BinaryPrimitives.ReadSingleLittleEndian(s.AsSpan(pos, 4));
+            var b = BinaryPrimitives.ReadSingleLittleEndian(s.AsSpan(pos + 4, 4));
+            var c = BinaryPrimitives.ReadSingleLittleEndian(s.AsSpan(pos + 8, 4));
+            positions.Add(new Vector3(c, a, b));
             pos += 12;
         }
 
@@ -347,10 +354,10 @@ public sealed class DffReader : IVehicleReader
         {
             for (var i = 0; i < numVertices; i++)
             {
-                var x = BinaryPrimitives.ReadSingleLittleEndian(s.AsSpan(pos, 4));
-                var y = BinaryPrimitives.ReadSingleLittleEndian(s.AsSpan(pos + 4, 4));
-                var z = BinaryPrimitives.ReadSingleLittleEndian(s.AsSpan(pos + 8, 4));
-                normals.Add(new Vector3(x, y, z));
+                var a = BinaryPrimitives.ReadSingleLittleEndian(s.AsSpan(pos, 4));
+                var b = BinaryPrimitives.ReadSingleLittleEndian(s.AsSpan(pos + 4, 4));
+                var c = BinaryPrimitives.ReadSingleLittleEndian(s.AsSpan(pos + 8, 4));
+                normals.Add(new Vector3(c, a, b));
                 pos += 12;
             }
         }
