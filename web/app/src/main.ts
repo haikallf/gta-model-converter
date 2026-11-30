@@ -18,18 +18,9 @@ const html = String.raw;
 
 function shell(): string {
   return html`
-    <div class="app-shell">
-    <div class="titlebar" id="titlebar">
-      <div class="titlebar-drag">
-        <span class="titlebar-title">VehicleForge</span>
-      </div>
-      <div class="titlebar-buttons">
-        <button class="titlebar-btn" id="btn-minimize" aria-label="Minimize window">&#x2013;</button>
-        <button class="titlebar-btn" id="btn-maximize" aria-label="Maximize window">&#x25A1;</button>
-        <button class="titlebar-btn titlebar-close" id="btn-close" aria-label="Close window">&#x2715;</button>
-      </div>
-    </div>
-    <div class="app-body">
+      <div class="app-shell">
+      <div class="titlebar" id="titlebar" style="display:none"></div>
+      <div class="app-body">
       <nav class="sidebar" aria-label="Main navigation">
         <button class="sidebar-item" data-page="viewer" aria-current="page">
           <svg class="icon" viewBox="0 0 24 24" fill="none"><path d="M4 8l8-4 8 4-8 4z"/><path d="M4 8v8l8 4 8-4V8"/><path d="M4 8l8 4 8-4"/></svg>
@@ -48,14 +39,14 @@ function shell(): string {
         </div>
       </nav>
       <main id="page-root" class="page-root"></main>
-    </div>
-    <footer class="statusbar">
-      <span id="status-checks" class="status"></span>
-      <span class="spacer"></span>
-      <span id="status-file" class="mono text-faint"></span>
-      <span id="status-fps" class="chip" hidden></span>
-    </footer>
-    </div>
+      </div>
+      <footer class="statusbar">
+        <span id="status-checks" class="status"></span>
+        <span class="spacer"></span>
+        <span id="status-file" class="mono text-faint"></span>
+        <span id="status-fps" class="chip" hidden></span>
+      </footer>
+      </div>
   `;
 }
 
@@ -84,10 +75,11 @@ export function mountApp(root: HTMLElement): AppShell {
     btn.addEventListener("click", () => show(btn.dataset.page as Page));
   }
 
-  // Title bar window controls via the host bridge; no-ops in a plain browser.
-  const minimize = root.querySelector("#btn-minimize") as HTMLButtonElement;
-  const maximize = root.querySelector("#btn-maximize") as HTMLButtonElement;
-  const close = root.querySelector("#btn-close") as HTMLButtonElement;
+  // Window controls are native (WPF caption); the web layer has no title bar
+  // buttons anymore. The bridge method stays for compatibility.
+  const minimize = root.querySelector("#btn-minimize") as HTMLButtonElement | null;
+  const maximize = root.querySelector("#btn-maximize") as HTMLButtonElement | null;
+  const close = root.querySelector("#btn-close") as HTMLButtonElement | null;
   minimize?.addEventListener("click", () => void bridge.windowAction("minimize"));
   maximize?.addEventListener("click", () => void bridge.windowAction("maximize"));
   close?.addEventListener("click", () => void bridge.windowAction("close"));
@@ -127,42 +119,56 @@ export function mountApp(root: HTMLElement): AppShell {
 }
 
 /**
- * First run: no settings file yet, so the wizard steps through the directories.
- * The wizard is skippable; features that need a missing path are disabled with
- * a reason instead of blocking the app.
+ * First run: the wizard appears when no directories are configured yet. The
+ * "done" flag in localStorage is only a fallback for the browser dev mode: when
+ * the app host reports empty settings, the wizard must show again (the user may
+ * have deleted settings.json to reset).
  */
 async function maybeRunWizard(root: HTMLElement): Promise<void> {
-  const done = localStorage.getItem("vf-wizard-done");
-  if (done === "1") return;
+  const startWizard = () => {
+    const overlay = document.createElement("div");
+    overlay.id = "wizard-overlay";
+    root.appendChild(overlay);
+    runWizard(overlay, async (result) => {
+      localStorage.setItem("vf-wizard-done", "1");
+      overlay.remove();
+      if (result.completed && bridge.available) {
+        try {
+          await bridge.saveSettings(result.settings);
+        } catch {
+          // the settings page can retry
+        }
+      }
+      await refreshStatusBar(root);
+    });
+  };
 
   if (bridge.available) {
     try {
       const settings = await bridge.getSettings();
-      const hasAny = Object.values(settings).some((v) => !!v);
-      if (hasAny) {
-        localStorage.setItem("vf-wizard-done", "1");
+      // Only the directories count: the appearance defaults are always set.
+      const configured = [
+        settings.codeWalkerPath,
+        settings.legacyPath,
+        settings.enhancedPath,
+        settings.saPath,
+        settings.inputPath,
+        settings.outputPath,
+      ].some((v) => !!v);
+      if (!configured) {
+        startWizard();
         return;
       }
+
+      localStorage.setItem("vf-wizard-done", "1");
+      return;
     } catch {
       return;
     }
   }
 
-  const overlay = document.createElement("div");
-  overlay.id = "wizard-overlay";
-  root.appendChild(overlay);
-  runWizard(overlay, async (result) => {
-    localStorage.setItem("vf-wizard-done", "1");
-    overlay.remove();
-    if (result.completed && bridge.available) {
-      try {
-        await bridge.saveSettings(result.settings);
-      } catch {
-        // the settings page can retry
-      }
-    }
-    await refreshStatusBar(root);
-  });
+  if (localStorage.getItem("vf-wizard-done") === "1") return;
+  startWizard();
 }
 
 async function refreshStatusBar(root: HTMLElement): Promise<void> {

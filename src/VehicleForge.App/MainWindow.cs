@@ -38,8 +38,9 @@ public sealed class MainWindow : Window, IDisposable
         Height = 800;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
 
-        // Chrome look is drawn by the web layer's custom title bar; keep the native frame
-        // until drag regions are wired (WindowChrome with 0 sizing border).
+        // A 36 px native caption strip on top of the WebView2: the WindowChrome
+        // caption region owns the drag (HTML cannot own a drag region in WebView2)
+        // and the window buttons live there.
         var chrome = new WindowChrome
         {
             CaptionHeight = 36,
@@ -50,7 +51,51 @@ public sealed class MainWindow : Window, IDisposable
         };
         WindowChrome.SetWindowChrome(this, chrome);
 
-        Content = _webView;
+        var grid = new System.Windows.Controls.Grid { Background = System.Windows.Media.Brushes.Black };
+        grid.RowDefinitions.Add(new System.Windows.Controls.RowDefinition { Height = new System.Windows.GridLength(36) });
+        grid.RowDefinitions.Add(new System.Windows.Controls.RowDefinition { Height = new System.Windows.GridLength(1, System.Windows.GridUnitType.Star) });
+
+        // Caption: drag surface + window buttons (WPF, not HTML).
+        var titleText = new System.Windows.Controls.TextBlock
+        {
+            Text = "VehicleForge",
+            Foreground = new System.Windows.Media.SolidColorBrush(
+                System.Windows.Media.Color.FromRgb(0xA1, 0xA1, 0xA1)),
+            FontSize = 12,
+            FontWeight = System.Windows.FontWeights.SemiBold,
+            VerticalAlignment = System.Windows.VerticalAlignment.Center,
+            Margin = new Thickness(12, 0, 0, 0),
+        };
+        var caption = new System.Windows.Controls.Border { Background = System.Windows.Media.Brushes.Black };
+        System.Windows.Controls.Grid.SetRow(caption, 0);
+        grid.Children.Add(caption);
+
+        var buttons = new System.Windows.Controls.StackPanel
+        {
+            Orientation = System.Windows.Controls.Orientation.Horizontal,
+            HorizontalAlignment = System.Windows.HorizontalAlignment.Right,
+            VerticalAlignment = System.Windows.VerticalAlignment.Stretch,
+        };
+        AddCaptionButton(buttons, "\u2013", () => WindowState = WindowState.Minimized, "Minimize window");
+        AddCaptionButton(buttons, "\u25A1", () => WindowState = WindowState is WindowState.Maximized ? WindowState.Normal : WindowState.Maximized, "Maximize window");
+        AddCaptionButton(buttons, "\u2715", Close, "Close window", isClose: true);
+
+        var captionContent = new System.Windows.Controls.DockPanel();
+        System.Windows.Controls.DockPanel.SetDock(buttons, System.Windows.Controls.Dock.Right);
+        captionContent.Children.Add(buttons);
+        captionContent.Children.Add(titleText);
+        caption.Child = captionContent;
+
+        // The caption strip drags the window (WindowChrome caption region). The
+        // buttons opt out of the caption region so they stay clickable.
+        foreach (var b in buttons.Children)
+        {
+            WindowChrome.SetIsHitTestVisibleInChrome((System.Windows.UIElement)b, true);
+        }
+
+        System.Windows.Controls.Grid.SetRow(_webView, 1);
+        grid.Children.Add(_webView);
+        Content = grid;
         _webView.DefaultBackgroundColor = System.Drawing.Color.FromArgb(0x0A, 0x0A, 0x0A);
         Loaded += async (_, _) => await InitializeWebViewAsync();
         Closing += (_, _) => Dispose();
@@ -71,6 +116,36 @@ public sealed class MainWindow : Window, IDisposable
         };
     }
 
+    private void AddCaptionButton(
+        System.Windows.Controls.Panel parent,
+        string glyph,
+        System.Action action,
+        string name,
+        bool isClose = false)
+    {
+        var button = new System.Windows.Controls.Button
+        {
+            Content = glyph,
+            Width = 44,
+            FontSize = 12,
+            Background = System.Windows.Media.Brushes.Transparent,
+            BorderThickness = new Thickness(0),
+            Foreground = System.Windows.Media.Brushes.Gray,
+            Cursor = System.Windows.Input.Cursors.Hand,
+            Focusable = false,
+        };
+        System.Windows.Automation.AutomationProperties.SetName(button, name);
+        button.Click += (_, _) => action();
+        if (isClose)
+        {
+            button.MouseEnter += (_, _) =>
+                button.Foreground = System.Windows.Media.Brushes.White;
+            button.MouseLeave += (_, _) =>
+                button.Foreground = System.Windows.Media.Brushes.Gray;
+        }
+        parent.Children.Add(button);
+    }
+
     /// <summary>Convert a file and push it to the viewer in the web layer.</summary>
     private void OpenPathInViewer(string path)
     {
@@ -78,12 +153,11 @@ public sealed class MainWindow : Window, IDisposable
         {
             Log($"opening {path}");
             var result = _engine.OpenFile(path);
-            var payload = new Dictionary<string, object?>
+            PostJson(new Dictionary<string, object?>
             {
                 ["type"] = "modelLoaded",
                 ["result"] = result,
-            };
-            _webView.CoreWebView2?.PostWebMessageAsJson(JsonSerializer.Serialize(payload, Json));
+            });
             Log($"opened {path}: ok={result.Ok} {result.Error}");
         }
         catch (Exception ex)
@@ -190,14 +264,38 @@ public sealed class MainWindow : Window, IDisposable
 
     private void Reply(int id, object? result)
     {
-        var payload = new Dictionary<string, object?> { ["id"] = id, ["result"] = result };
-        _webView.CoreWebView2?.PostWebMessageAsJson(JsonSerializer.Serialize(payload, Json));
+        PostJson(new Dictionary<string, object?> { ["id"] = id, ["result"] = result });
     }
 
     private void ReplyError(int id, string message)
     {
-        var payload = new Dictionary<string, object?> { ["id"] = id, ["error"] = message };
-        _webView.CoreWebView2?.PostWebMessageAsJson(JsonSerializer.Serialize(payload, Json));
+        PostJson(new Dictionary<string, object?> { ["id"] = id, ["error"] = message });
+    }
+
+    /// <summary>
+    /// Posting to a disposed WebView2 throws ObjectDisposedException, which otherwise
+    /// floods the log after a native dialog recreated the control.
+    /// </summary>
+    private void PostJson(Dictionary<string, object?> payload)
+    {
+        try
+        {
+            var core = _webView.CoreWebView2;
+            if (core is null)
+            {
+                return;
+            }
+
+            core.PostWebMessageAsJson(JsonSerializer.Serialize(payload, Json));
+        }
+        catch (System.ObjectDisposedException)
+        {
+            // The WebView was recreated (e.g. after a native dialog); drop the message.
+        }
+        catch (Exception ex)
+        {
+            Log($"post failed: {ex.Message}");
+        }
     }
 
     private static void Log(string message)
