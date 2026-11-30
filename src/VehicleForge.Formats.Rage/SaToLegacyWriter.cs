@@ -66,11 +66,14 @@ public sealed class SaToLegacyWriter
 
         // 2. Patch skeleton transforms from the SA frame positions (wheel bones first:
         //    the game positions wheels from the skeleton).
-        PatchSkeleton(vehicle, skeleton, rig, report);
+        var world = ComputeWorldByIndex(vehicle);
+        var placed = CollectMeshes(vehicle, rig, world);
+        var lift = ComputeGroundLift(placed);
+        PatchSkeleton(vehicle, skeleton, rig, lift, report);
 
-        // 3. Replace geometry per bone: map IR parts to template bones by V bone name,
-        //    rebuild each DrawableModel's geometries from the IR meshes.
-        var triangles = ReplaceGeometry(vehicle, drawable, rig, report);
+        // 3. Replace the geometry of every LOD with the IR meshes (model space, skinned
+        //    to the template bone each part maps to).
+        var triangles = ReplaceGeometry(vehicle, drawable, placed, lift, report);
 
         // 4. Replace the shader set from the IR materials (MaterialMap shader roles).
         var shaderCount = ReplaceShaders(vehicle, drawable, report);
@@ -126,7 +129,7 @@ public sealed class SaToLegacyWriter
     /// (RigBuild pivots) that is only trustworthy for doors on real test.
     /// SA-to-V body offsets are applied at the geometry level instead.
     /// </summary>
-    private static void PatchSkeleton(Vehicle vehicle, Skeleton skeleton, VBoneRig? rig, Report report)
+    private static void PatchSkeleton(Vehicle vehicle, Skeleton skeleton, VBoneRig? rig, float lift, Report report)
     {
         if (rig is null)
         {
@@ -139,7 +142,6 @@ public sealed class SaToLegacyWriter
             return;
         }
 
-        var world = ComputeWorldTransforms(vehicle);
         var moved = 0;
 
         // Wheels: template bone translation := SA wheel world position (relative to
@@ -158,7 +160,7 @@ public sealed class SaToLegacyWriter
                 ? AbsoluteTranslation(bones, bone.ParentIndex)
                 : SharpDX.Vector3.Zero;
 
-            bone.Translation = new SharpDX.Vector3(saPosition.X, saPosition.Y, saPosition.Z) - parentWorld;
+            bone.Translation = new SharpDX.Vector3(saPosition.X, saPosition.Y, saPosition.Z + lift) - parentWorld;
             bone.Scale = new SharpDX.Vector3(1, 1, 1);
             moved++;
         }
@@ -188,30 +190,32 @@ public sealed class SaToLegacyWriter
         return position;
     }
 
-    private static Dictionary<string, Matrix4x4> ComputeWorldTransforms(Vehicle vehicle)
+    private static Matrix4x4[] ComputeWorldByIndex(Vehicle vehicle)
     {
-        var world = new Dictionary<string, Matrix4x4>(StringComparer.OrdinalIgnoreCase);
-        var byIndex = new Matrix4x4[vehicle.Skeleton.Count];
+        var count = vehicle.Skeleton.Count;
+        var world = new Matrix4x4[count];
+        var done = new bool[count];
 
-        Matrix4x4 World(int i)
+        Matrix4x4 World(int i, int depth)
         {
-            if (i < 0)
+            if (i < 0 || i >= count || depth > 128)
             {
                 return Matrix4x4.Identity;
             }
 
-            if (byIndex[i] == default)
+            if (!done[i])
             {
                 var bone = vehicle.Skeleton[i];
-                byIndex[i] = bone.LocalTransform * World(bone.ParentIndex);
+                world[i] = bone.LocalTransform * World(bone.ParentIndex, depth + 1);
+                done[i] = true;
             }
 
-            return byIndex[i];
+            return world[i];
         }
 
-        for (var i = 0; i < vehicle.Skeleton.Count; i++)
+        for (var i = 0; i < count; i++)
         {
-            world[vehicle.Skeleton[i].Name] = World(i);
+            World(i, 0);
         }
 
         return world;
@@ -219,234 +223,378 @@ public sealed class SaToLegacyWriter
 
     // ---- geometry ----
 
+    /// <summary>An IR mesh with the SA frame world matrix that places it in model space and its target V bone.</summary>
+    private sealed record PlacedMesh(Mesh Mesh, Matrix4x4 World, string VBone);
+
     /// <summary>
-    /// For each template DrawableModel bound to a bone the IR maps to, replace the
-    /// geometries with IR meshes. Unmapped template models (hubs, glass meshes,
-    /// LOD shells) keep their template geometry — the vehicle keeps a valid V body;
-    /// the SA mesh overlays it. This is the replace tier: geometry that maps is SA,
-    /// everything else stays stock.
+    /// All renderable IR meshes: intact, highest-detail parts only. Mesh positions are
+    /// frame-local in the IR, so each carries its frame's world matrix.
     /// </summary>
-    private static int ReplaceGeometry(Vehicle vehicle, FragDrawable drawable, VBoneRig? rig, Report report)
+    private static List<PlacedMesh> CollectMeshes(Vehicle vehicle, VBoneRig? rig, Matrix4x4[] world)
     {
-        if (rig is null)
+        var placed = new List<PlacedMesh>();
+        foreach (var part in vehicle.Parts)
         {
+            if (part.State != PartState.Intact || part.BoneIndex < 0 || part.BoneIndex >= vehicle.Skeleton.Count)
+            {
+                continue;
+            }
+
+            var boneName = vehicle.Skeleton[part.BoneIndex].Name;
+            var vBone = rig?.BoneMap.GetValueOrDefault(boneName, boneName) ?? boneName;
+            foreach (var mesh in part.Meshes.Where(m => m.LodLevel == 0 && m.Positions.Count > 0 && m.Indices.Count >= 3))
+            {
+                placed.Add(new PlacedMesh(mesh, world[part.BoneIndex], vBone));
+            }
+        }
+
+        return placed;
+    }
+
+    /// <summary>V vehicles stand with the wheels' lowest point at z=0; SA models usually do not.</summary>
+    private static float ComputeGroundLift(List<PlacedMesh> placed)
+    {
+        var minZ = float.MaxValue;
+        foreach (var item in placed)
+        {
+            foreach (var p in item.Mesh.Positions)
+            {
+                minZ = MathF.Min(minZ, Vector3.Transform(p, item.World).Z);
+            }
+        }
+
+        return minZ == float.MaxValue ? 0f : -minZ;
+    }
+
+    private static DrawableModel[]?[] LodModelSets(FragDrawable drawable) =>
+    [
+        drawable.DrawableModels?.High,
+        drawable.DrawableModels?.Med,
+        drawable.DrawableModels?.Low,
+        drawable.DrawableModels?.VLow,
+    ];
+
+    private static DrawableModel? PickTargetModel(DrawableModel[]? models) =>
+        models?.FirstOrDefault(m => m?.Geometries is not null && m.BoneIndex == 0)
+        ?? models?.FirstOrDefault(m => m?.Geometries is not null);
+
+    /// <summary>
+    /// The template geometry that uses each shader name, so rebuilt geometries inherit the
+    /// vertex declaration (and bone palette) that shader expects. Must run before the
+    /// template geometry is replaced.
+    /// </summary>
+    private static Dictionary<string, DrawableGeometry> TemplateGeometryByShader(FragDrawable drawable)
+    {
+        var result = new Dictionary<string, DrawableGeometry>(StringComparer.OrdinalIgnoreCase);
+        var shaders = drawable.ShaderGroup?.Shaders?.data_items ?? [];
+        foreach (var model in drawable.DrawableModels?.High ?? [])
+        {
+            foreach (var geometry in model?.Geometries ?? [])
+            {
+                if (geometry?.VertexBuffer?.Info is null || geometry.ShaderID >= shaders.Length || shaders[geometry.ShaderID] is null)
+                {
+                    continue;
+                }
+
+                result.TryAdd(YftReader.ResolveShaderName(shaders[geometry.ShaderID].Name), geometry);
+            }
+        }
+
+        return result;
+    }
+
+    private static T? FindByShaderName<T>(IReadOnlyDictionary<string, T> byName, string? shaderName) where T : class
+    {
+        if (shaderName is null)
+        {
+            return null;
+        }
+
+        if (byName.TryGetValue(shaderName, out var exact))
+        {
+            return exact;
+        }
+
+        // vehicle_paint2 -> any vehicle_paint*: same family, same vertex needs.
+        var family = shaderName.TrimEnd('0', '1', '2', '3', '4', '5', '6', '7', '8', '9');
+        return byName.FirstOrDefault(kv => kv.Key.StartsWith(family, StringComparison.OrdinalIgnoreCase)).Value;
+    }
+
+    /// <summary>
+    /// Replaces the geometry of every LOD level with the SA meshes. The template's body
+    /// is one skinned model on the root bone: all IR meshes are merged into it per
+    /// material, moved into model space, and each vertex is bound to the template bone
+    /// its part maps to. Lower LODs carry the same meshes: the template's own LOD
+    /// geometry would otherwise keep shader ids from the shader set that is replaced.
+    /// </summary>
+    private static int ReplaceGeometry(Vehicle vehicle, FragDrawable drawable, List<PlacedMesh> placed, float lift, Report report)
+    {
+        var bones = drawable.Skeleton?.Bones?.Items;
+        if (bones is null || placed.Count == 0)
+        {
+            report.Warn("VF-SAW-304", "No IR geometry or no template skeleton; output equals the template.", vehicle.Name);
             return 0;
         }
 
-        // IR meshes grouped by V bone name (via the rig); each part's meshes go to
-        // the mapped template bone. Multiple parts on one bone merge.
-        var meshesByBone = new Dictionary<string, List<Mesh>>(StringComparer.OrdinalIgnoreCase);
-        foreach (var part in vehicle.Parts.Where(p => p.Meshes.Count > 0 && p.State == PartState.Intact))
+        var boneIndexByName = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        for (var i = 0; i < bones.Length; i++)
         {
-            var boneName = part.BoneIndex >= 0 && part.BoneIndex < vehicle.Skeleton.Count
-                ? vehicle.Skeleton[part.BoneIndex].Name
-                : part.Name;
-            var vBone = rig.BoneMap.GetValueOrDefault(boneName, boneName);
-            if (!meshesByBone.TryGetValue(vBone, out var list))
+            if (bones[i].Name is { } boneName)
             {
-                meshesByBone[vBone] = list = [];
+                boneIndexByName.TryAdd(boneName, i);
             }
-
-            list.AddRange(part.Meshes);
         }
 
-        // Geometry order: bone model order (the loop below), then material group order
-        // within each model. Record the IR material index of each new geometry so
-        // ReplaceShaders can map it to a shader; index = sequence over all models.
+        var templateByShader = TemplateGeometryByShader(drawable);
+        var fallbackTemplate = PickTargetModel(drawable.DrawableModels?.High)?.Geometries?.FirstOrDefault();
+        if (fallbackTemplate?.VertexBuffer?.Info is null)
+        {
+            report.Error("VF-SAW-102", "Template has no vertex declaration to inherit.", drawable.Name);
+            return 0;
+        }
+
         var shaderMap = vehicle.Extras.TryGetValue("v.shaderMap", out var mapObj) && mapObj is Dictionary<string, string> map
             ? map
             : [];
-        var geometryShaderBySequence = new Dictionary<int, string>();
+        var geometryShader = new Dictionary<DrawableGeometry, string>(ReferenceEqualityComparer.Instance);
+        var unmapped = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
-        var replaced = 0;
-        var geometrySequence = 0;
-        foreach (var model in drawable.DrawableModels?.High ?? [])
+        var highTriangles = 0;
+        var lodIndex = 0;
+        foreach (var models in LodModelSets(drawable))
         {
-            if (model?.Geometries is null)
+            var target = PickTargetModel(models);
+            if (target is null)
             {
+                lodIndex++;
                 continue;
             }
 
-            var boneIndex = model.BoneIndex;
-            var boneName = boneIndex >= 0 && drawable.Skeleton?.Bones?.Items is { } items && boneIndex < items.Length
-                ? items[boneIndex].Name
-                : null;
-            if (boneName is null || !meshesByBone.TryGetValue(boneName, out var meshes) || meshes.Count == 0)
-            {
-                geometrySequence += model.Geometries.Length; // untouched template geometries keep their slots
-                continue;
-            }
-
-            // Keep the template's geometry layout (PNCT etc.) but rebuild the vertex
-            // and index buffers from the IR mesh. IR meshes with the same bone merge
-            // into one geometry per material.
             var newGeometries = new List<DrawableGeometry>();
-            foreach (var group in meshes.GroupBy(m => m.MaterialIndex))
+            foreach (var group in placed.GroupBy(p => p.Mesh.MaterialIndex).OrderBy(g => g.Key))
             {
-                var geometry = BuildGeometry(group.ToList(), drawable, boneIndex, report);
-                if (geometry is not null)
+                var materialName = group.Key >= 0 && group.Key < vehicle.Materials.Count ? vehicle.Materials[group.Key].Name : null;
+                var shaderName = materialName is not null && shaderMap.TryGetValue(materialName, out var s) ? s : null;
+                var template = FindByShaderName(templateByShader, shaderName) ?? fallbackTemplate;
+
+                foreach (var chunk in ChunkByVertexLimit(group.ToList()))
                 {
-                    newGeometries.Add(geometry);
-                    var materialName = group.Key >= 0 && group.Key < vehicle.Materials.Count
-                        ? vehicle.Materials[group.Key].Name
-                        : null;
-                    if (materialName is not null && shaderMap.TryGetValue(materialName, out var shaderName))
+                    var geometry = BuildGeometry(chunk, template, boneIndexByName, lift, drawable, unmapped, report);
+                    if (geometry is null)
                     {
-                        geometryShaderBySequence[geometrySequence + newGeometries.Count - 1] = shaderName;
+                        continue;
                     }
+
+                    if (shaderName is not null)
+                    {
+                        geometryShader[geometry] = ShaderKey(shaderName, vehicle.Materials[group.Key]);
+                    }
+
+                    newGeometries.Add(geometry);
                 }
             }
 
-            if (newGeometries.Count == 0)
+            if (newGeometries.Count > 0)
             {
-                geometrySequence += model.Geometries.Length;
-                continue;
+                target.Geometries = newGeometries.ToArray();
+                target.GeometriesCount1 = (ushort)newGeometries.Count;
+                target.GeometriesCount2 = (ushort)newGeometries.Count;
+                target.GeometriesCount3 = (ushort)newGeometries.Count;
+                target.ShaderMapping = newGeometries.Select(g => g.ShaderID).ToArray();
+                target.BoundsData = BuildBoundsData(newGeometries);
+                if (lodIndex == 0)
+                {
+                    highTriangles = newGeometries.Sum(g => (int)g.TrianglesCount);
+                }
             }
 
-            model.Geometries = newGeometries.ToArray();
-            model.GeometriesCount1 = (ushort)newGeometries.Count;
-            model.GeometriesCount2 = (ushort)newGeometries.Count;
-            model.GeometriesCount3 = (ushort)newGeometries.Count;
-            model.ShaderMapping = BuildShaderMapping(vehicle, newGeometries);
-            model.BoundsData = BuildBoundsData(newGeometries);
-            replaced += newGeometries.Sum(g => (int)g.TrianglesCount);
-            geometrySequence += newGeometries.Count;
+            lodIndex++;
         }
 
-        vehicle.Extras["v.geometryShader"] = geometryShaderBySequence;
+        vehicle.Extras["v.geometryShader"] = geometryShader;
 
-        report.Info("VF-SAW-313", $"Replaced geometry on {meshesByBone.Count} bones, {replaced} triangles total.");
-        if (replaced == 0)
+        foreach (var name in unmapped)
         {
-            report.Warn("VF-SAW-304", "No IR geometry matched any template bone; output equals the template.", vehicle.Name);
+            report.Info("VF-SAW-308", $"SA part bound to template bone 0: no matching bone/palette entry for '{name}'.", name);
         }
 
-        return replaced;
+        report.Info("VF-SAW-313", $"Replaced geometry from {placed.Count} IR meshes, {highTriangles} triangles in the High LOD, ground lift {lift:F2} m.");
+        if (highTriangles == 0)
+        {
+            report.Warn("VF-SAW-304", "No IR geometry could be written; output equals the template.", vehicle.Name);
+        }
+
+        return highTriangles;
     }
 
-    private static ushort[] BuildShaderMapping(Vehicle vehicle, List<DrawableGeometry> geometries)
+    private static string ShaderKey(string role, Material material) => $"{role}|{material.Textures.Diffuse}";
+
+    private static IEnumerable<List<PlacedMesh>> ChunkByVertexLimit(List<PlacedMesh> meshes)
     {
-        // Geometry shader ids were assigned during BuildGeometry (index into the
-        // shader array built by ReplaceShaders — stored on the geometry already).
-        var mapping = new ushort[geometries.Count];
-        for (var i = 0; i < geometries.Count; i++)
+        var chunk = new List<PlacedMesh>();
+        var vertices = 0;
+        foreach (var item in meshes)
         {
-            mapping[i] = geometries[i].ShaderID;
+            if (chunk.Count > 0 && vertices + item.Mesh.Positions.Count > ushort.MaxValue)
+            {
+                yield return chunk;
+                chunk = [];
+                vertices = 0;
+            }
+
+            chunk.Add(item);
+            vertices += item.Mesh.Positions.Count;
         }
 
-        return mapping;
+        if (chunk.Count > 0)
+        {
+            yield return chunk;
+        }
     }
 
     private static AABB_s[] BuildBoundsData(List<DrawableGeometry> geometries)
     {
-        var bounds = new AABB_s[geometries.Count + 1];
-        var min = new SharpDX.Vector3(float.MaxValue);
-        var max = new SharpDX.Vector3(float.MinValue);
-        for (var i = 0; i < geometries.Count; i++)
+        // Each geometry's own box; with several geometries index 0 is the model's outer box.
+        var boxes = geometries.Select(g => g.AABB).ToList();
+        if (boxes.Count == 1)
         {
-            var geom = geometries[i];
-            var vd = geom.VertexBuffer?.Data1 ?? geom.VertexBuffer?.Data2;
-            for (var v = 0; v < geom.VerticesCount; v++)
-            {
-                var p = vd!.GetVector3(v, 0);
-                min = SharpDX.Vector3.Min(min, p);
-                max = SharpDX.Vector3.Max(max, p);
-            }
-
-            bounds[i + 1] = new AABB_s { Min = new SharpDX.Vector4(min, 0), Max = new SharpDX.Vector4(max, 0) };
+            return [boxes[0]];
         }
 
-        bounds[0] = new AABB_s { Min = new SharpDX.Vector4(min, 0), Max = new SharpDX.Vector4(max, 0) }; // model-level bound
-        return bounds;
+        var min = new SharpDX.Vector4(float.MaxValue);
+        var max = new SharpDX.Vector4(float.MinValue);
+        foreach (var box in boxes)
+        {
+            min = SharpDX.Vector4.Min(min, box.Min);
+            max = SharpDX.Vector4.Max(max, box.Max);
+        }
+
+        boxes.Insert(0, new AABB_s { Min = min, Max = max });
+        return boxes.ToArray();
     }
 
-    /// <summary>Builds one DrawableGeometry from IR meshes of one material.</summary>
-    private static DrawableGeometry? BuildGeometry(List<Mesh> meshes, FragDrawable drawable, int boneIndex, Report report)
+    /// <summary>Builds one DrawableGeometry from placed IR meshes of one material.</summary>
+    private static DrawableGeometry? BuildGeometry(
+        List<PlacedMesh> meshes,
+        DrawableGeometry template,
+        Dictionary<string, int> boneIndexByName,
+        float lift,
+        FragDrawable drawable,
+        HashSet<string> unmapped,
+        Report report)
     {
+        var declaration = template.VertexBuffer.Info;
+        var bonePalette = template.BoneIds ?? [];
+
         var positions = new List<Vector3>();
         var normals = new List<Vector3>();
         var uvs = new List<Vector2>();
-        var indices = new List<int>();
-        var hasNormals = meshes.All(m => m.Normals is not null);
-        var hasUvs = meshes.All(m => m.UV0 is not null);
+        var slots = new List<int>();
+        var indices = new List<ushort>();
+        var liftVector = new Vector3(0, 0, lift);
 
-        foreach (var mesh in meshes)
+        foreach (var item in meshes)
         {
+            var mesh = item.Mesh;
             var baseVertex = positions.Count;
-            for (var i = 0; i < mesh.Positions.Count; i++)
+
+            var boneIndex = 0;
+            if (!boneIndexByName.TryGetValue(item.VBone, out boneIndex))
             {
-                positions.Add(mesh.Positions[i]);
-                normals.Add(mesh.Normals is { } n && i < n.Count ? n[i] : Vector3.UnitZ);
+                boneIndex = 0;
+                unmapped.Add(item.VBone);
+            }
+
+            // Skin indices refer to the geometry's palette, not to the skeleton.
+            var slot = Array.IndexOf(bonePalette, (ushort)boneIndex);
+            if (slot < 0)
+            {
+                slot = 0;
+                unmapped.Add(item.VBone);
+            }
+
+            // IR meshes of one source geometry share its full vertex array and each use a
+            // subset of it: keep only the vertices this mesh references.
+            var remap = new int[mesh.Positions.Count];
+            Array.Fill(remap, -1);
+            var kept = new List<int>();
+            foreach (var index in mesh.Indices)
+            {
+                if (index >= 0 && index < remap.Length && remap[index] < 0)
+                {
+                    remap[index] = kept.Count;
+                    kept.Add(index);
+                }
+            }
+
+            foreach (var i in kept)
+            {
+                positions.Add(Vector3.Transform(mesh.Positions[i], item.World) + liftVector);
+
+                var normal = mesh.Normals is { } n && i < n.Count
+                    ? Vector3.TransformNormal(n[i], item.World)
+                    : Vector3.UnitZ;
+                var length = normal.Length();
+                normals.Add(length > 1e-6f && float.IsFinite(length) ? normal / length : Vector3.UnitZ);
+
                 uvs.Add(mesh.UV0 is { } u && i < u.Count ? u[i] : Vector2.Zero);
+                slots.Add(slot);
             }
 
             foreach (var index in mesh.Indices)
             {
-                indices.Add(baseVertex + index);
+                if (index >= 0 && index < remap.Length)
+                {
+                    indices.Add((ushort)(baseVertex + remap[index]));
+                }
             }
         }
 
-        if (positions.Count == 0 || indices.Count == 0)
+        if (positions.Count == 0 || indices.Count < 3)
         {
             return null;
         }
 
         if (positions.Count > ushort.MaxValue)
         {
-            report.Error("VF-SAW-101", $"Merged mesh has {positions.Count} vertices (max {ushort.MaxValue}); split by material failed.", drawable.Name);
+            report.Error("VF-SAW-101", $"Merged mesh has {positions.Count} vertices (max {ushort.MaxValue}).", drawable.Name);
             return null;
         }
 
-        // The geometry's bone palette: skin indices refer to entries of this list,
-        // not to the skeleton directly. The template's palette (all 80 bones) is
-        // inherited; an empty palette makes the skinned mesh unrenderable.
-        var templateGeom = drawable.DrawableModels?.High?.FirstOrDefault()?.Geometries?.FirstOrDefault();
-        var info = templateGeom?.VertexBuffer?.Info;
-        var bonePalette = templateGeom?.BoneIds ?? [];
-        var paletteSlot = Array.IndexOf(bonePalette, (ushort)Math.Clamp(boneIndex, 0, ushort.MaxValue));
-        if (paletteSlot < 0)
-        {
-            // The model's bone is not in the palette: fall back to the first entry.
-            paletteSlot = 0;
-            report.Warn("VF-SAW-307",
-                $"Bone {boneIndex} is not in the template's bone palette; the geometry binds to palette entry 0.",
-                drawable.Name);
-        }
+        var tangents = ComputeTangents(positions, normals, uvs, indices);
 
-        var vertexStride = info?.Stride ?? 36;
-        var vertexBytes = new byte[positions.Count * vertexStride];
-        var declaration = info;
-
-        if (declaration is null)
-        {
-            report.Error("VF-SAW-102", "Template has no vertex declaration to inherit.", drawable.Name);
-            return null;
-        }
-
+        var vertexStride = declaration.Stride;
         var vd = new VertexData
         {
             VertexStride = vertexStride,
             VertexCount = positions.Count,
             Info = declaration,
             VertexType = (VertexType)declaration.Flags,
-            VertexBytes = vertexBytes,
+            VertexBytes = new byte[positions.Count * vertexStride],
         };
 
-        // Component indices from the declaration's semantic bits (VertexSemantics:
-        // 0=Position, 1=BlendWeights, 2=BlendIndices, 3=Normal, 4/5=Colour, 6=TexCoord).
-        // The template's vehicle layout is skinned (PBBNCTT), so the blend weights
-        // and indices MUST be written: a vertex with zero weights collapses to the
-        // origin and does not render at all (verified M5).
+        // Component indices come from the declaration's semantic bits (not the letters of
+        // VertexType). The skinned layout needs blend weights/indices: a vertex with zero
+        // weights collapses to the origin and does not render.
         var normalIndex = ComponentIndex(declaration.Flags, VertexSemantics.Normal);
         var texIndex = ComponentIndex(declaration.Flags, VertexSemantics.TexCoord0);
+        var tex1Index = ComponentIndex(declaration.Flags, VertexSemantics.TexCoord1);
         var colourIndex = ComponentIndex(declaration.Flags, VertexSemantics.Colour0);
         var weightsIndex = ComponentIndex(declaration.Flags, VertexSemantics.BlendWeights);
         var indicesIndex = ComponentIndex(declaration.Flags, VertexSemantics.BlendIndices);
         var positionIndex = ComponentIndex(declaration.Flags, VertexSemantics.Position);
+        var tangentIndex = ComponentIndex(declaration.Flags, VertexSemantics.Tangent);
+        var tangentIsFloat4 = tangentIndex >= 0 && declaration.GetComponentType(tangentIndex) == VertexComponentType.Float4;
 
+        var min = new SharpDX.Vector3(float.MaxValue);
+        var max = new SharpDX.Vector3(float.MinValue);
         for (var i = 0; i < positions.Count; i++)
         {
-            vd.SetVector3(i, positionIndex, new SharpDX.Vector3(positions[i].X, positions[i].Y, positions[i].Z));
+            var p = new SharpDX.Vector3(positions[i].X, positions[i].Y, positions[i].Z);
+            min = SharpDX.Vector3.Min(min, p);
+            max = SharpDX.Vector3.Max(max, p);
+            vd.SetVector3(i, positionIndex, p);
+
             if (normalIndex >= 0)
             {
                 var n = normals[i];
@@ -455,14 +603,22 @@ public sealed class SaToLegacyWriter
 
             if (texIndex >= 0)
             {
-                var uv = uvs[i];
-                vd.SetVector2(i, texIndex, new SharpDX.Vector2(uv.X, uv.Y));
+                vd.SetVector2(i, texIndex, new SharpDX.Vector2(uvs[i].X, uvs[i].Y));
             }
 
-            // Blend data: rigid bind to the model's bone with full weight. The
-            // stock layout puts the single influence in slot 2 (weights
-            // (0,0,255,0), indices (0,0,bone,0)) — the renderer expects that
-            // exact shape (verified against stock sultan).
+            if (tex1Index >= 0)
+            {
+                vd.SetVector2(i, tex1Index, new SharpDX.Vector2(uvs[i].X, uvs[i].Y));
+            }
+
+            if (tangentIsFloat4)
+            {
+                var t = tangents[i];
+                vd.SetVector4(i, tangentIndex, new SharpDX.Vector4(t.X, t.Y, t.Z, t.W));
+            }
+
+            // Rigid bind: the stock layout keeps the single influence in slot 2
+            // (weights (0,0,255,0), indices (0,0,bone,0)).
             if (weightsIndex >= 0)
             {
                 vd.SetColour(i, weightsIndex, new SharpDX.Color(0, 0, 255, 0));
@@ -470,10 +626,10 @@ public sealed class SaToLegacyWriter
 
             if (indicesIndex >= 0)
             {
-                vd.SetColour(i, indicesIndex, new SharpDX.Color(0, 0, paletteSlot, 0));
+                vd.SetColour(i, indicesIndex, new SharpDX.Color(0, 0, slots[i], 0));
             }
 
-            // Vertex colour: opaque white (alpha 255) — a zero alpha hides the mesh.
+            // Opaque white: a zero alpha hides the mesh.
             if (colourIndex >= 0)
             {
                 vd.SetColour(i, colourIndex, new SharpDX.Color(255, 255, 255, 255));
@@ -491,11 +647,11 @@ public sealed class SaToLegacyWriter
 
         var indexBuffer = new IndexBuffer
         {
-            Indices = indices.Select(i => (ushort)i).ToArray(),
+            Indices = indices.ToArray(),
             IndicesCount = (uint)indices.Count,
         };
 
-        var geometry = new DrawableGeometry
+        return new DrawableGeometry
         {
             VertexBuffer = vertexBuffer,
             IndexBuffer = indexBuffer,
@@ -507,11 +663,56 @@ public sealed class SaToLegacyWriter
             BoneIds = bonePalette,
             BoneIdsCount = (ushort)bonePalette.Length,
             BoneIdsPointer = 0,
+            // The stock boxes carry the X extent in W as well.
+            AABB = new AABB_s
+            {
+                Min = new SharpDX.Vector4(min, min.X),
+                Max = new SharpDX.Vector4(max, max.X),
+            },
         };
+    }
 
-        _ = hasNormals;
-        _ = hasUvs;
-        return geometry;
+    private static Vector4[] ComputeTangents(List<Vector3> positions, List<Vector3> normals, List<Vector2> uvs, List<ushort> indices)
+    {
+        var tan = new Vector3[positions.Count];
+        var bitan = new Vector3[positions.Count];
+        for (var i = 0; i + 2 < indices.Count; i += 3)
+        {
+            int i0 = indices[i], i1 = indices[i + 1], i2 = indices[i + 2];
+            var e1 = positions[i1] - positions[i0];
+            var e2 = positions[i2] - positions[i0];
+            var d1 = uvs[i1] - uvs[i0];
+            var d2 = uvs[i2] - uvs[i0];
+            var det = d1.X * d2.Y - d2.X * d1.Y;
+            if (MathF.Abs(det) < 1e-12f)
+            {
+                continue;
+            }
+
+            var r = 1f / det;
+            var t = (e1 * d2.Y - e2 * d1.Y) * r;
+            var b = (e2 * d1.X - e1 * d2.X) * r;
+            tan[i0] += t; tan[i1] += t; tan[i2] += t;
+            bitan[i0] += b; bitan[i1] += b; bitan[i2] += b;
+        }
+
+        var result = new Vector4[positions.Count];
+        for (var i = 0; i < positions.Count; i++)
+        {
+            var n = normals[i];
+            var t = tan[i] - n * Vector3.Dot(n, tan[i]);
+            if (t.LengthSquared() < 1e-12f)
+            {
+                // No usable UV derivative: any vector perpendicular to the normal.
+                t = MathF.Abs(n.X) < 0.9f ? Vector3.Cross(n, Vector3.UnitX) : Vector3.Cross(n, Vector3.UnitY);
+            }
+
+            t = Vector3.Normalize(t);
+            var w = Vector3.Dot(Vector3.Cross(n, t), bitan[i]) < 0f ? -1f : 1f;
+            result[i] = new Vector4(t, w);
+        }
+
+        return result;
     }
 
     /// <summary>
@@ -540,8 +741,9 @@ public sealed class SaToLegacyWriter
             ? map
             : [];
 
-        // Distinct shaders by name, with the diffuse texture each maps to.
-        var shadersByRole = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase); // role shader -> diffuse texture
+        // One shader per distinct (role, diffuse texture): the texture lives in the shader
+        // parameters, so materials sharing a role but not a texture need separate shaders.
+        var shadersByKey = new Dictionary<string, (string Role, string? Diffuse)>(StringComparer.OrdinalIgnoreCase);
         foreach (var material in vehicle.Materials)
         {
             if (!shaderMap.TryGetValue(material.Name, out var shader))
@@ -549,24 +751,26 @@ public sealed class SaToLegacyWriter
                 continue;
             }
 
-            if (!shadersByRole.ContainsKey(shader))
-            {
-                shadersByRole[shader] = material.Textures.Diffuse;
-            }
+            shadersByKey.TryAdd(ShaderKey(shader, material), (shader, material.Textures.Diffuse));
         }
 
         var existing = drawable.ShaderGroup?.Shaders?.data_items ?? [];
+        var existingByName = existing
+            .Where(s => s is not null)
+            .GroupBy(s => YftReader.ResolveShaderName(s!.Name), StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.First()!, StringComparer.OrdinalIgnoreCase);
         var newShaders = new List<ShaderFX>();
+        var shaderIndexByName = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase); // shader key -> index in the new set
 
-        foreach (var (shaderName, diffuse) in shadersByRole)
+        foreach (var (key, (shaderName, diffuse)) in shadersByKey)
         {
-            // Find a template shader with the same name; clone it so the parameter
+            // Find a template shader of the same name or family; clone it so the parameter
             // layout (all the CBuffer defaults the game expects) is preserved.
-            var template = existing.FirstOrDefault(s =>
-                YftReader.ResolveShaderName(s!.Name) == shaderName);
+            var template = FindByShaderName(existingByName, shaderName);
 
             if (template is not null)
             {
+                shaderIndexByName[key] = newShaders.Count;
                 newShaders.Add(CloneShaderWithTexture(template, diffuse, report));
             }
             else
@@ -580,6 +784,7 @@ public sealed class SaToLegacyWriter
                     var clone = CloneShaderWithTexture(fallback, diffuse, report);
                     clone.Name = new MetaHash(JenkHash.GenHash(shaderName));
                     clone.FileName = new MetaHash(JenkHash.GenHash(shaderName + ".sps"));
+                    shaderIndexByName[key] = newShaders.Count;
                     newShaders.Add(clone);
                     report.Warn("VF-SAW-305",
                         $"Shader '{shaderName}' has no template match; cloned '{YftReader.ResolveShaderName(fallback.Name)}' parameters. " +
@@ -599,48 +804,34 @@ public sealed class SaToLegacyWriter
         group.Shaders.data_items = newShaders.ToArray();
         group.ShadersCount1 = (ushort)newShaders.Count;
 
-        // Assign shader ids to the geometries we created: each rebuilt geometry carried
-        // its IR material's shader name through Extras (set in ReplaceGeometry).
-        var shaderIndexByName = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
-        for (var i = 0; i < newShaders.Count; i++)
+        // Assign shader ids to every rebuilt geometry (all LODs) from the shader name
+        // recorded for it in ReplaceGeometry; anything unmapped uses the first shader.
+        var geometryShader = vehicle.Extras.TryGetValue("v.geometryShader", out var gsObj)
+            && gsObj is Dictionary<DrawableGeometry, string> gs ? gs : null;
+        foreach (var models in LodModelSets(drawable))
         {
-            shaderIndexByName[YftReader.ResolveShaderName(newShaders[i].Name)] = i;
-        }
-
-        var geometryShader = vehicle.Extras.TryGetValue("v.geometryShader", out var gsObj) && gsObj is Dictionary<int, string> gs ? gs : null;
-        var geometrySequence = 0;
-        foreach (var model in drawable.DrawableModels?.High ?? [])
-        {
-            foreach (var geometry in model?.Geometries ?? [])
+            foreach (var model in models ?? [])
             {
-                if (geometryShader is not null && geometrySequence < geometryShader.Count
-                    && geometryShader.TryGetValue(geometrySequence, out var shaderName)
-                    && shaderIndexByName.TryGetValue(shaderName, out var shaderIndex))
+                if (model?.Geometries is null)
                 {
-                    geometry.ShaderID = (ushort)shaderIndex;
+                    continue;
                 }
 
-                geometrySequence++;
-            }
-        }
+                foreach (var geometry in model.Geometries)
+                {
+                    geometry.ShaderID = geometryShader is not null
+                        && geometryShader.TryGetValue(geometry, out var shaderName)
+                        && shaderIndexByName.TryGetValue(shaderName, out var shaderIndex)
+                        ? (ushort)shaderIndex
+                        : (ushort)0;
+                }
 
-        // Remap ShaderMapping arrays to the new ids.
-        foreach (var model in drawable.DrawableModels?.High ?? [])
-        {
-            if (model?.Geometries is null)
-            {
-                continue;
-            }
-
-            model.ShaderMapping = new ushort[model.Geometries.Length];
-            for (var i = 0; i < model.Geometries.Length; i++)
-            {
-                model.ShaderMapping[i] = model.Geometries[i].ShaderID;
+                model.ShaderMapping = model.Geometries.Select(g => g.ShaderID).ToArray();
             }
         }
 
         drawable.BuildRenderMasks();
-        report.Info("VF-SAW-314", $"Shader set replaced: {newShaders.Count} shaders ({string.Join(", ", shaderIndexByName.Keys)}).");
+        report.Info("VF-SAW-314", $"Shader set replaced: {newShaders.Count} shaders ({string.Join(", ", newShaders.Select(s => YftReader.ResolveShaderName(s.Name)))}).");
         return newShaders.Count;
     }
 

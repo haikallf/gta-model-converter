@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using CodeWalker.GameFiles;
 
 // M5 spike: dump the structure of a loose .yft exactly as CodeWalker sees it
@@ -69,6 +70,17 @@ namespace GtaAssetConverter.Spikes
 
             var shaders = drawable?.ShaderGroup?.Shaders?.data_items;
             Console.WriteLine($"shaders: {shaders?.Length ?? -1}");
+
+            foreach (var (label, lodModels) in new[] { ("high", models?.High), ("med", models?.Med), ("low", models?.Low), ("vlow", models?.VLow) })
+            {
+                if (lodModels == null) continue;
+                foreach (var m in lodModels)
+                {
+                    var geoms = m?.Geometries ?? Array.Empty<DrawableGeometry>();
+                    var maxShader = geoms.Length == 0 ? -1 : geoms.Max(g => (int)(g?.ShaderID ?? 0));
+                    Console.WriteLine($"lod {label}: bone={m?.BoneIndex} geoms={geoms.Length} maxShaderId={maxShader} tris={geoms.Sum(g => (long)(g?.TrianglesCount ?? 0))}");
+                }
+            }
 
             if (models?.High != null)
             {

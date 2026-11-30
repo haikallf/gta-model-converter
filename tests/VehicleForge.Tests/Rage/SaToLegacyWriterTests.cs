@@ -76,6 +76,46 @@ public class SaToLegacyWriterTests
     }
 
     [Fact]
+    public void WrittenVehicle_ReplacesEveryLod_WithValidShaderIds_OnTheGround()
+    {
+        if (!SamplesAvailable)
+        {
+            return;
+        }
+
+        var outDir = Path.Combine(Path.GetTempPath(), "vf-m5-lod-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var report = new Report();
+            var result = new SaToLegacyConversionService().Convert(BansheeDff, outDir, SultanYft, "car-2door", null, report);
+            var summary = YftGeometryChecks.ReadDrawableSummary(result.YftPath, report);
+
+            // Every LOD holds SA geometry whose shader ids resolve in the replaced shader set
+            // (stock LOD models kept ids from the 16-shader template set).
+            Assert.Equal(4, summary.Lods.Count);
+            foreach (var lod in summary.Lods)
+            {
+                Assert.True(lod.GeometryCount > 0, $"LOD '{lod.Lod}' has no geometry");
+                Assert.True(lod.MaxShaderId < summary.ShaderCount,
+                    $"LOD '{lod.Lod}' references shader {lod.MaxShaderId} but only {summary.ShaderCount} exist");
+            }
+
+            // More than the chassis alone: doors, bumpers, wheels... are merged in.
+            Assert.True(summary.Lods[0].Triangles > 1500, $"only {summary.Lods[0].Triangles} triangles in the High LOD");
+
+            // The model stands on the ground plane.
+            Assert.InRange(summary.BoundsMinZ, -0.05f, 0.05f);
+        }
+        finally
+        {
+            if (Directory.Exists(outDir))
+            {
+                Directory.Delete(outDir, true);
+            }
+        }
+    }
+
+    [Fact]
     public void WrittenVehicle_SurvivesTheEnhancedConversion()
     {
         if (!SamplesAvailable)

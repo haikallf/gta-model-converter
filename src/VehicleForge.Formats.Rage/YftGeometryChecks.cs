@@ -88,6 +88,59 @@ public static class YftGeometryChecks
         return result;
     }
 
+    public sealed record LodSummary(string Lod, int GeometryCount, int Triangles, int MaxShaderId);
+
+    public sealed record DrawableSummary(List<LodSummary> Lods, int ShaderCount, float BoundsMinZ, float BoundsMaxZ);
+
+    /// <summary>Per-LOD geometry/triangle/shader-id summary plus the drawable's shader count and bounds.</summary>
+    public static DrawableSummary ReadDrawableSummary(string yftPath, Report report)
+    {
+        var bytes = File.ReadAllBytes(yftPath);
+        var (entry, data, version) = ResourceFile.ReadVersioned(bytes, YftReader.LegacyVersion);
+        var isEnhanced = version == EnhancedConverter.EnhancedYftVersion;
+        var previous = YftReader.ReadGen9Flag();
+        if (isEnhanced)
+        {
+            YftReader.SetGen9Flag(true);
+        }
+
+        YftFile yft;
+        try
+        {
+            yft = new YftFile();
+            yft.Load(data, entry);
+        }
+        finally
+        {
+            YftReader.SetGen9Flag(previous);
+        }
+
+        var drawable = yft.Fragment?.Drawable;
+        var lods = new List<LodSummary>();
+        var sets = new (string Name, DrawableModel[]? Models)[]
+        {
+            ("high", drawable?.DrawableModels?.High),
+            ("med", drawable?.DrawableModels?.Med),
+            ("low", drawable?.DrawableModels?.Low),
+            ("vlow", drawable?.DrawableModels?.VLow),
+        };
+        foreach (var (name, models) in sets)
+        {
+            var geometries = (models ?? []).SelectMany(m => m?.Geometries ?? []).Where(g => g is not null).ToList();
+            lods.Add(new LodSummary(
+                name,
+                geometries.Count,
+                geometries.Sum(g => (int)g.TrianglesCount),
+                geometries.Count == 0 ? -1 : geometries.Max(g => (int)g.ShaderID)));
+        }
+
+        return new DrawableSummary(
+            lods,
+            drawable?.ShaderGroup?.Shaders?.data_items?.Length ?? 0,
+            drawable?.BoundingBoxMin.Z ?? 0f,
+            drawable?.BoundingBoxMax.Z ?? 0f);
+    }
+
     private static byte[] ComponentBytes(VertexData? data, uint flags, VertexSemantics semantic)
     {
         if (data?.Info is null || data.VertexBytes is null)
@@ -131,6 +184,16 @@ public static class YftGeometryChecks
     {
         report.Error("VF-YGC-200", "This build has no CodeWalker reference (geometry checks are unavailable).");
         return [];
+    }
+
+    public sealed record LodSummary(string Lod, int GeometryCount, int Triangles, int MaxShaderId);
+
+    public sealed record DrawableSummary(List<LodSummary> Lods, int ShaderCount, float BoundsMinZ, float BoundsMaxZ);
+
+    public static DrawableSummary ReadDrawableSummary(string yftPath, Report report)
+    {
+        report.Error("VF-YGC-200", "This build has no CodeWalker reference (geometry checks are unavailable).");
+        return new DrawableSummary([], 0, 0, 0);
     }
 }
 #endif
