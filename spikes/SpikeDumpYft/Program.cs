@@ -34,6 +34,13 @@ namespace GtaAssetConverter.Spikes
                 var body = new byte[bytes.Length - 16];
                 Buffer.BlockCopy(bytes, 16, body, 0, body.Length);
                 var data = ResourceBuilder.Decompress(body) ?? body;
+
+                // Enhanced (Gen9) resources need CodeWalker's global flag set.
+                if (version == 171)
+                {
+                    RpfManager.IsGen9 = true;
+                }
+
                 yft.Load(data, entry);
             }
             else
