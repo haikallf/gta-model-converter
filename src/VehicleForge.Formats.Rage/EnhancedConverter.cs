@@ -77,79 +77,111 @@ public static class EnhancedConverter
     /// decompressed bytes CodeWalker's ExtractFile produces) to Enhanced.
     /// </summary>
     /// <remarks>
-    /// Two paths, because the converter needs different inputs:
-    ///  - RSC7-compressed input: CodeWalker's Gen9Converter handles it directly
-    ///    (it parses the resource, flips the Gen9 flag and re-serialises).
-    ///  - headerless decompressed input (what the M0 spike files are): the
-    ///    converter cannot read it, so the resource is parsed with the Legacy
-    ///    reader and re-serialised through YftFile.Save()/YtdFile.Save() with
-    ///    RpfManager.IsGen9 = true — the same path CodeWalker uses inside an RPF.
+    /// Both paths go through CodeWalker's Gen9Converter, because only it performs the
+    /// full Gen9 parameter remap (CBuffer reorder/insert per ShadersGen9Conversion.xml).
+    /// Re-serialising a parsed fragment with IsGen9=true alone loses the lens/emissive
+    /// colour slots (game-tested: the taillight lens rendered invisible).
+    /// Headerless input: recompress and re-add the RSC7 header first — the same steps
+    /// Gen9Converter itself uses when converting inside an RPF.
     /// </remarks>
     public static byte[]? ConvertFile(string path, string extension, Action<string>? log = null)
     {
         var bytes = File.ReadAllBytes(path);
 
-        if (bytes.Length >= 16 && bytes.AsSpan(0, 4).SequenceEqual("RSC7"u8))
+        var hasRsc7 = bytes.Length >= 16 && bytes.AsSpan(0, 4).SequenceEqual("RSC7"u8);
+        byte[] input;
+        lock (Gate)
         {
-            return TryConvert(bytes, extension, log);
-        }
+            CodeWalkerRuntime.EnsureGen9Loaded();
 
-        // Headerless decompressed resource data: parse it as Legacy, then
-        // re-serialise in the Enhanced format.
-        var version = LegacyVersionFor(extension);
-        var (entry, data) = ResourceFile.Read(bytes, version);
+            if (hasRsc7)
+            {
+                input = bytes;
+            }
+            else
+            {
+                // Headerless decompressed resource data: rebuild the compressed
+                // resource file the converter expects (the page flags of a file that
+                // was already a valid resource are recomputed by the load path below).
+                var version = LegacyVersionFor(extension);
+                var (entry, data) = ResourceFile.Read(bytes, version);
+                input = ResourceBuilder.AddResourceHeader(entry, ResourceBuilder.Compress(data));
+            }
 
-        FragType fragment;
-        TextureDictionary dictionary;
-        var previous = RpfManager.IsGen9;
-        RpfManager.IsGen9 = false; // the source is Legacy
-        try
-        {
-            var isYtd = string.Equals(extension, ".ytd", StringComparison.OrdinalIgnoreCase);
-            fragment = isYtd ? null! : LoadYft(data, entry);
-            dictionary = isYtd ? LoadYtdDict(data, entry) : null!;
-        }
-        finally
-        {
-            RpfManager.IsGen9 = previous;
-        }
+            // Gen9Converter.TryConvert relies on the process-global Gen9 flag being
+            // true during the load+save (the folder-based Convert() sets it itself;
+            // the static entry point does not). Set and restore it under the lock.
+            var previous = RpfManager.IsGen9;
+            RpfManager.IsGen9 = true;
+            byte[]? converted;
+            try
+            {
+                var lines = new List<string>();
+                converted = Gen9Converter.TryConvert(
+                    input,
+                    extension,
+                    str => lines.Add(str),
+                    Path.GetFileName(path),
+                    false,
+                    out var ok);
 
-        RpfManager.IsGen9 = true; // the output is Enhanced
-        try
-        {
-            byte[] output = string.Equals(extension, ".ytd", StringComparison.OrdinalIgnoreCase)
-                ? new YtdFile { TextureDict = dictionary }.Save()
-                : string.Equals(extension, ".yft", StringComparison.OrdinalIgnoreCase)
-                    ? new YftFile { Fragment = fragment }.Save()
-                    : throw new NotSupportedException(
-                        $"Conversion of '{extension}' files is not supported (only .yft and .ytd).");
+                if (log is not null)
+                {
+                    foreach (var line in lines)
+                    {
+                        log(line);
+                    }
+                }
 
-            log?.Invoke($"{Path.GetFileName(path)} - converting... (re-serialised as Enhanced)");
-            return output;
-        }
-        finally
-        {
-            RpfManager.IsGen9 = previous;
+                if (!ok)
+                {
+                    converted = null;
+                }
+                else
+                {
+                    // Post-fix: CodeWalker zeroes Gen9-only CBuffer params (no legacy
+                    // source), which the game's own converter fills with defaults
+                    // (e.g. diffusecolor2 - a zeroed alpha makes glass invisible).
+                    converted = ApplyParamDefaults(converted!, extension, report: null);
+                }
+            }
+            finally
+            {
+                RpfManager.IsGen9 = previous;
+            }
+
+            return converted;
         }
     }
 
-    private static FragType LoadYft(byte[] data, RpfResourceFileEntry entry)
+    /// <summary>Re-serialises the converted resource with the Gen9-only param defaults applied.</summary>
+    private static byte[] ApplyParamDefaults(byte[] converted, string extension, Report? report)
+    {
+        if (report is null)
+        {
+            // The report is optional here; the caller logs the overall result.
+            report = new Report();
+        }
+
+        return extension.ToLowerInvariant() switch
+        {
+            ".yft" => LoadAndSave(converted, (yft, r) =>
+            {
+                Gen9ParamDefaults.Apply(yft.Fragment!, r);
+                return yft.Save();
+            }, report),
+            _ => converted,
+        };
+    }
+
+    private static byte[] LoadAndSave(
+        byte[] resourceBytes,
+        Func<YftFile, Report, byte[]> mutate,
+        Report report)
     {
         var yft = new YftFile();
-        yft.Load(data, entry);
-        if (yft.Fragment is null)
-        {
-            throw new InvalidDataException("The file is not a YFT fragment resource.");
-        }
-
-        return yft.Fragment;
-    }
-
-    private static TextureDictionary LoadYtdDict(byte[] data, RpfResourceFileEntry entry)
-    {
-        var ytd = new YtdFile();
-        ytd.Load(data, entry);
-        return ytd.TextureDict ?? throw new InvalidDataException("The file is not a YTD texture dictionary.");
+        RpfFile.LoadResourceFile(yft, resourceBytes, EnhancedYftVersion);
+        return mutate(yft, report);
     }
 
     private static int LegacyVersionFor(string extension) => extension.ToLowerInvariant() switch

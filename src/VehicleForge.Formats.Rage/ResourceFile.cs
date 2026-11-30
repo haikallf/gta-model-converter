@@ -27,12 +27,17 @@ internal static class ResourceFile
             return (entry, data);
         }
 
-        // Headerless decompressed resource data (CodeWalker ExtractFile output):
-        // build page flags from the size. The version must be supplied by the caller.
+        // Headerless decompressed resource data (CodeWalker ExtractFile output).
+        // Build page flags from the size. The version is split across both flag
+        // values (sv << 28 in SystemFlags, gv << 28 in GraphicsFlags), so each
+        // side needs its own nibble or Version() derives garbage (e.g. 2 instead
+        // of 162) and Gen9-aware loads misparse the resource.
+        var sysVersion = (uint)(legacyVersion >> 4); // high nibble (10 for 162)
+        var gfxVersion = (uint)(legacyVersion & 0xF); // low nibble (2 for 162)
         var legacy = new RpfResourceFileEntry
         {
-            SystemFlags = RpfResourceFileEntry.GetFlagsFromSize(fileBytes.Length, 0),
-            GraphicsFlags = RpfResourceFileEntry.GetFlagsFromSize(0, (uint)legacyVersion),
+            SystemFlags = RpfResourceFileEntry.GetFlagsFromSize(fileBytes.Length, sysVersion),
+            GraphicsFlags = RpfResourceFileEntry.GetFlagsFromSize(0, gfxVersion),
         };
         return (legacy, fileBytes);
     }
