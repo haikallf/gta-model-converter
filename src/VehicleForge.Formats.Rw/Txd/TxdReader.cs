@@ -55,7 +55,13 @@ public sealed class TxdReader
         var name = ReadFixedString(raster, 0x08, 32);
         var maskName = ReadFixedString(raster, 0x28, 32);
         var rasterFormat = BinaryPrimitives.ReadUInt32LittleEndian(raster.AsSpan(0x48, 4));
-        var fourCC = System.Text.Encoding.ASCII.GetString(raster, 0x4C, 4).TrimEnd('\0');
+        var fourCC = System.Text.Encoding.ASCII.GetString(raster, 0x4C, 4);
+        // Only printable ASCII counts as a fourCC; stock SA rasters use these bytes
+        // for other flags.
+        if (!fourCC.All(c => c is >= ' ' and <= '~'))
+        {
+            fourCC = string.Empty;
+        }
         var width = BinaryPrimitives.ReadUInt16LittleEndian(raster.AsSpan(0x50, 2));
         var height = BinaryPrimitives.ReadUInt16LittleEndian(raster.AsSpan(0x52, 2));
         var depth = raster[0x54];
@@ -111,7 +117,16 @@ public sealed class TxdReader
     /// <summary>Merges "name" + "name_a" alpha pairs into single RGBA textures.</summary>
     private static void PairAlphaTextures(List<Texture> textures, Report report)
     {
-        var byName = textures.ToDictionary(t => t.Name, t => t, StringComparer.OrdinalIgnoreCase);
+        // Duplicate names exist in some SA TXDs (e.g. the same texture listed twice).
+        var byName = new Dictionary<string, Texture>(StringComparer.OrdinalIgnoreCase);
+        foreach (var texture in textures)
+        {
+            if (!byName.TryAdd(texture.Name, texture))
+            {
+                report.Warn("VF-TXD-121", $"Duplicate texture name '{texture.Name}' in the dictionary; keeping the first.", texture.Name);
+            }
+        }
+
         var alphaTextures = textures.Where(t => t.Name.EndsWith("_a", StringComparison.OrdinalIgnoreCase)).ToList();
         foreach (var alpha in alphaTextures)
         {
@@ -151,40 +166,49 @@ public enum RwRasterFormat
 public static class DecodeTexture
 {
     /// <summary>
-    /// Maps the SA raster header to a decode format. The fourCC field ("DXT1" etc.)
-    /// is authoritative for compressed rasters; rasterFormat flags (0x0600 family)
-    /// and depth for uncompressed/palettised ones.
+    /// Maps the SA raster header to a decode format (verified against stock and modded
+    /// TXDs):
+    /// - fourCC "DXT1"/"DXT3"/"DXT5" → compressed (some SA tools export DXT)
+    /// - depth 32 → uncompressed RGBA8888 (stock SA vehicle TXDs)
+    /// - depth 16 → RGB565
+    /// - rasterFormat 0x8100 → palettised (8 or 4 bit)
     /// </summary>
-    public static RwRasterFormat? RasterFormatOf(uint rasterFormat, string fourCC, int depth) =>
-        fourCC switch
+    public static RwRasterFormat? RasterFormatOf(uint rasterFormat, string fourCC, int depth)
+    {
+        if (fourCC is "DXT1" or "DXT2" or "DXT3" or "DXT4" or "DXT5")
         {
-            "DXT1" => RwRasterFormat.Dxt1,
-            "DXT2" => RwRasterFormat.Dxt2,
-            "DXT3" => RwRasterFormat.Dxt3,
-            "DXT4" => RwRasterFormat.Dxt4,
-            "DXT5" => RwRasterFormat.Dxt5,
-            _ when (rasterFormat & 0x0F00) == 0x0600 => depth switch
+            return fourCC switch
             {
-                32 => RwRasterFormat.Rgba8888,
-                16 => RwRasterFormat.Rgba565,
+                "DXT1" => RwRasterFormat.Dxt1,
+                "DXT2" => RwRasterFormat.Dxt2,
+                "DXT3" => RwRasterFormat.Dxt3,
+                "DXT4" => RwRasterFormat.Dxt4,
+                _ => RwRasterFormat.Dxt5,
+            };
+        }
+
+        if (depth == 32)
+        {
+            return RwRasterFormat.Rgba8888;
+        }
+
+        if (depth == 16)
+        {
+            return RwRasterFormat.Rgba565;
+        }
+
+        if ((rasterFormat & 0x0F00) == 0x8100)
+        {
+            return depth switch
+            {
                 8 => RwRasterFormat.Palette8,
                 4 => RwRasterFormat.Palette4,
                 _ => null,
-            },
-            _ when (rasterFormat & 0x0F00) == 0x0100 => depth switch
-            {
-                32 => RwRasterFormat.Rgba8888,
-                16 => RwRasterFormat.Rgba1555,
-                _ => null,
-            },
-            _ when (rasterFormat & 0x0F00) == 0x8100 => depth switch
-            {
-                8 => RwRasterFormat.Palette8,
-                4 => RwRasterFormat.Palette4,
-                _ => null,
-            },
-            _ => null,
-        };
+            };
+        }
+
+        return null;
+    }
 
     public static byte[]? Decode(RwRasterFormat format, byte[] data, int offset, int width, int height, Report report, string name)
     {
