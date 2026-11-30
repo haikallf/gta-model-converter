@@ -14,18 +14,18 @@ public static class SyntheticVehicle
 {
     public static byte[] BuildCarDff()
     {
-        // Frames: root chassis, wheel_lf, wheel_rf, wheel_lb, wheel_rb, door_lf.
+        // Frames in the real SA convention: X = side, Y = forward, Z = up.
         var frames = new (string Name, Matrix4x4 Local, int Parent)[]
         {
             ("chassis", Matrix4x4.CreateTranslation(0, 0, 0), -1),
-            ("wheel_lf_dummy", Matrix4x4.CreateTranslation(-0.8f, 0, 1.3f), 0),
-            ("wheel_rf_dummy", Matrix4x4.CreateTranslation(0.8f, 0, 1.3f), 0),
-            ("wheel_lb_dummy", Matrix4x4.CreateTranslation(-0.8f, 0, -1.3f), 0),
-            ("wheel_rb_dummy", Matrix4x4.CreateTranslation(0.8f, 0, -1.3f), 0),
-            ("door_lf_dummy", Matrix4x4.CreateTranslation(-0.7f, 0.5f, 0.4f), 0),
+            ("wheel_lf_dummy", Matrix4x4.CreateTranslation(-0.8f, 1.3f, 0), 0),
+            ("wheel_rf_dummy", Matrix4x4.CreateTranslation(0.8f, 1.3f, 0), 0),
+            ("wheel_lb_dummy", Matrix4x4.CreateTranslation(-0.8f, -1.3f, 0), 0),
+            ("wheel_rb_dummy", Matrix4x4.CreateTranslation(0.8f, -1.3f, 0), 0),
+            ("door_lf_dummy", Matrix4x4.CreateTranslation(-0.7f, 0.4f, 0.5f), 0),
         };
 
-        // One geometry: an asymmetric box (wider +X, longer +Z) with UVs and normals.
+        // One geometry: an asymmetric box (wider +X, longer +Y) with UVs and normals.
         var (positions, normals, uvs, indices) = AsymmetricBox();
 
         using var ms = new MemoryStream();
@@ -212,8 +212,9 @@ public static class SyntheticVehicle
 
     private static byte[] BuildGeometry(Vector3[] positions, Vector3[] normals, Vector2[] uvs, int[] indices)
     {
-        // Geometry flags (RW 3.x, verified): 0x04 textured (UV), 0x20 normals.
-        const uint flags = 0x20 | 0x04;
+        // Geometry flags (RW 3.x, verified): 0x20 normals. (Every observed geometry
+        // carries at least one UV set regardless of flags; 0x80 marks a second set.)
+        const uint flags = 0x20;
         var vertexCount = positions.Length;
         var triangleCount = indices.Length / 3;
 
@@ -223,8 +224,8 @@ public static class SyntheticVehicle
         WriteInt(content, vertexCount);
         WriteInt(content, 1); // morph targets
 
-        // Layout (verified): UVs, triangles (8 bytes: v2,v1,v3,matId),
-        // then morph target: bounding sphere (16) + positions + normals.
+        // Layout (verified): UVs, triangles (8 bytes: v2, v1, matId, v3),
+        // then morph target: bounding sphere (16) + 8 bytes slack + positions + normals.
         foreach (var uv in uvs)
         {
             WriteFloat2(content, uv);
@@ -235,28 +236,29 @@ public static class SyntheticVehicle
             var a = indices[t * 3];
             var b = indices[t * 3 + 1];
             var c = indices[t * 3 + 2];
-            // Triangle record: v2, v1, v3, matId (all u16).
+            // Triangle record: v2, v1, matId, v3 (all u16).
             WriteUint16(content, (ushort)b);
             WriteUint16(content, (ushort)a);
-            WriteUint16(content, (ushort)c);
             WriteUint16(content, 0);
+            WriteUint16(content, (ushort)c);
         }
 
-        // Bounding sphere: center (0,0,0) + radius 2.
+        // Bounding sphere: center (0,0,0) + radius 2, + 8 bytes slack.
         WriteFloat3(content, new Vector3(0, 0, 0));
         WriteFloatBytes(content, 2f);
+        WriteUint(content, 0);
+        WriteUint(content, 0);
 
-        // Vertices are written in the raw DFF mesh convention (the reader applies the
-        // cyclic permutation (f0,f1,f2) -> (z,x,y) when reading), so we write the
-        // inverse permutation (y,z,x) of the intended IR-space vector.
+        // Vertices are written directly in the IR/frame convention (X side, Y forward,
+        // Z up); the reader's axis resolver detects this and keeps identity.
         foreach (var p in positions)
         {
-            WriteFloat3(content, new Vector3(p.Y, p.Z, p.X));
+            WriteFloat3(content, p);
         }
 
         foreach (var n in normals)
         {
-            WriteFloat3(content, new Vector3(n.Y, n.Z, n.X));
+            WriteFloat3(content, n);
         }
 
         // MaterialList child: one material with a texture reference.
@@ -369,16 +371,18 @@ public static class SyntheticVehicle
 
     private static (Vector3[] Positions, Vector3[] Normals, Vector2[] Uvs, int[] Indices) AsymmetricBox()
     {
-        // Wider on +X (0.9 vs 0.7), longer on +Z (2.2 vs 1.6): any mirroring shows.
+        // IR convention (X = side, Y = forward, Z = up). Wider on +X (0.9 vs 0.7),
+        // longer on +Y (2.2 vs 1.6), taller on +Z (1.2): any mirroring or wrong axis
+        // permutation shows up in bounds tests.
         Vector3[] positions =
         [
-            new(-0.7f, 0.0f, -1.6f), new(0.9f, 0.0f, -1.6f), new(0.9f, 0.0f, 2.2f), new(-0.7f, 0.0f, 2.2f),
-            new(-0.7f, 1.2f, -1.6f), new(0.9f, 1.2f, -1.6f), new(0.9f, 1.2f, 2.2f), new(-0.7f, 1.2f, 2.2f),
+            new(-0.7f, -1.6f, 0.0f), new(0.9f, -1.6f, 0.0f), new(0.9f, 2.2f, 0.0f), new(-0.7f, 2.2f, 0.0f),
+            new(-0.7f, -1.6f, 1.2f), new(0.9f, -1.6f, 1.2f), new(0.9f, 2.2f, 1.2f), new(-0.7f, 2.2f, 1.2f),
         ];
         Vector3[] normals =
         [
-            new(0, -1, 0), new(0, -1, 0), new(0, -1, 0), new(0, -1, 0),
-            new(0, 1, 0), new(0, 1, 0), new(0, 1, 0), new(0, 1, 0),
+            new(0, 0, -1), new(0, 0, -1), new(0, 0, -1), new(0, 0, -1),
+            new(0, 0, 1), new(0, 0, 1), new(0, 0, 1), new(0, 0, 1),
         ];
         Vector2[] uvs =
         [

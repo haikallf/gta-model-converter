@@ -75,7 +75,7 @@ public class DffReaderTests
     {
         var vehicle = ReadSynthetic(new Report());
         var wheelLf = vehicle.Skeleton.First(b => b.Name == "wheel_lf_dummy");
-        Assert.Equal(new Vector3(-0.8f, 0, 1.3f), wheelLf.LocalTransform.Translation);
+        Assert.Equal(new Vector3(-0.8f, 1.3f, 0), wheelLf.LocalTransform.Translation);
     }
 
     [Fact]

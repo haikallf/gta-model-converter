@@ -161,21 +161,38 @@ public static class Program
 
     private static void AttachTextures(Vehicle vehicle, string? txdPath, Report report, bool verbose)
     {
-        txdPath ??= Path.ChangeExtension(vehicle.Source?.File ?? string.Empty, ".txd");
-        if (string.IsNullOrEmpty(txdPath) || !File.Exists(txdPath))
-        {
-            report.Warn("VF-TXD-300", $"Texture dictionary not found at '{txdPath}'; preview will have no textures.");
-            return;
-        }
+        var dffPath = vehicle.Source?.File ?? string.Empty;
+        txdPath ??= Path.ChangeExtension(dffPath, ".txd");
+        var texturesLoaded = 0;
+
+        // SA stock vehicles reference shared textures (vehiclegeneric256 etc.) from
+        // models\generic\vehicle.txd; merge it when a copy sits next to the DFF.
+        var genericTxd = Path.Combine(
+            string.IsNullOrEmpty(dffPath) ? "." : Path.GetDirectoryName(dffPath) ?? ".",
+            "vehicle.txd");
 
         var txd = new TxdReader();
-        var textures = txd.Read(txdPath, report);
-        foreach (var texture in textures)
+        foreach (var path in new[] { txdPath, genericTxd })
         {
-            vehicle.AddTexture(texture);
+            if (string.IsNullOrEmpty(path) || !File.Exists(path))
+            {
+                continue;
+            }
+
+            var textures = txd.Read(path, report);
+            foreach (var texture in textures)
+            {
+                vehicle.AddTexture(texture);
+            }
+
+            texturesLoaded += textures.Count;
+            report.Info("VF-TXD-301", $"Loaded {textures.Count} textures from '{path}'.");
         }
 
-        report.Info("VF-TXD-301", $"Loaded {textures.Count} textures from '{txdPath}'.");
+        if (texturesLoaded == 0)
+        {
+            report.Warn("VF-TXD-300", $"Texture dictionary not found at '{txdPath}'; preview will have no textures.");
+        }
     }
 
     private static int RunDoctor(string? job, bool json)

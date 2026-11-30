@@ -68,16 +68,21 @@ public sealed class DffReader : IVehicleReader
         // SA vehicles carry one wheel template mesh; clone it onto the empty wheel dummies.
         InstantiateWheelTemplates(vehicle, path, report);
 
+        // Different SA exporters write vertex components in different orders (verified:
+        // stock SA DFFs are in frame space; one real mod needed a cyclic permutation).
+        // Detect per file and normalize into the IR/frame convention.
+        ResolveVertexAxes(vehicle, report);
+
         return vehicle;
     }
 
-    /// <summary>Geometry format flag bits (RW 3.x, verified against a real SA DFF: 0x10037).</summary>
-    private const uint FlagTristrip = 0x01;
-    private const uint FlagTextured = 0x04;
+    /// <summary>Geometry format flag bits (verified by size arithmetic across 4 real DFFs):
+    /// 0x01 tristrip-labeled, 0x08 native, 0x20 normals, 0x80 adds a second UV set.
+    /// Every observed geometry has at least one UV set. Bits 0x02/0x10/0x10000/0x20000
+    /// add no vertex data.</summary>
     private const uint FlagIsNative = 0x08;
     private const uint FlagHasNormals = 0x20;
-    private const uint FlagHasUV0 = 0x04;
-    private const uint FlagHasUV1 = 0x40;
+    private const uint FlagHasUV1 = 0x80;
 
     // ---- Frame list ----
 
@@ -290,12 +295,21 @@ public sealed class DffReader : IVehicleReader
 
         var positions = new List<Vector3>(numVertices);
         var normals = (flags & FlagHasNormals) != 0 ? new List<Vector3>(numVertices) : null;
-        var uv0 = (flags & FlagHasUV0) != 0 ? new List<Vector2>(numVertices) : null;
+        var uv0 = new List<Vector2>(numVertices);
         var uv1 = (flags & FlagHasUV1) != 0 ? new List<Vector2>(numVertices) : null;
 
         var pos = 16;
 
-        // UV sets come first, then triangles, then morph target data.
+        // UV sets first (every observed geometry has at least one; 0x80 adds a second),
+        // then triangles, then morph target data.
+        for (var i = 0; i < numVertices; i++)
+        {
+            var u = BinaryPrimitives.ReadSingleLittleEndian(s.AsSpan(pos, 4));
+            var v = BinaryPrimitives.ReadSingleLittleEndian(s.AsSpan(pos + 4, 4));
+            uv0.Add(new Vector2(u, v));
+            pos += 8;
+        }
+
         if (uv1 is not null)
         {
             for (var i = 0; i < numVertices; i++)
@@ -307,26 +321,17 @@ public sealed class DffReader : IVehicleReader
             }
         }
 
-        if (uv0 is not null)
-        {
-            for (var i = 0; i < numVertices; i++)
-            {
-                var u = BinaryPrimitives.ReadSingleLittleEndian(s.AsSpan(pos, 4));
-                var v = BinaryPrimitives.ReadSingleLittleEndian(s.AsSpan(pos + 4, 4));
-                uv0.Add(new Vector2(u, v));
-                pos += 8;
-            }
-        }
-
-        // Triangles: each 8 bytes (v2, v1, v3 u16 + materialId u16). Verified layout.
+        // Triangles: 8 bytes each (verified layout): v2 u16, v1 u16, matId u16, v3 u16.
+        // (The modded sample coincidentally parsed with the old v2/v1/v3/mat order because
+        // its matId equaled the third vertex index; stock files disambiguated it.)
         var indices = new List<int>(numTriangles * 3);
         var matIds = new List<ushort>(numTriangles);
         for (var i = 0; i < numTriangles && pos + 8 <= s.Length; i++)
         {
             var v2 = BinaryPrimitives.ReadUInt16LittleEndian(s.AsSpan(pos, 2));
             var v1 = BinaryPrimitives.ReadUInt16LittleEndian(s.AsSpan(pos + 2, 2));
-            var v3 = BinaryPrimitives.ReadUInt16LittleEndian(s.AsSpan(pos + 4, 2));
-            var matId = BinaryPrimitives.ReadUInt16LittleEndian(s.AsSpan(pos + 6, 2));
+            var matId = BinaryPrimitives.ReadUInt16LittleEndian(s.AsSpan(pos + 4, 2));
+            var v3 = BinaryPrimitives.ReadUInt16LittleEndian(s.AsSpan(pos + 6, 2));
             pos += 8;
 
             indices.Add(v1);
@@ -335,21 +340,23 @@ public sealed class DffReader : IVehicleReader
             matIds.Add(matId);
         }
 
-        // Morph target 0: bounding sphere (16 bytes), then positions, then normals.
-        pos += 16; // sphere
+        // Morph target 0: bounding sphere (16 bytes: center xyz + radius) + 8 bytes slack
+        // (verified by exact size arithmetic across 4 real DFFs), then positions, then normals.
+        pos += 24;
 
-        // Axis convention (verified empirically against a real SA vehicle DFF):
-        // the mesh vertex components are stored such that reading them in file order
-        // (f0,f1,f2) and treating them as (x,y,z) yields a 120-degree-rotated model;
-        // the cyclic permutation (f0,f1,f2) -> (z,x,y) restores the frame convention
-        // (X = right, Y = forward, Z = up). Same permutation applies to normals.
-        // Open question: confirm against a second sample vehicle (see PROGRESS.md).
+        // Guard: morph target data must fit in the struct.
+        var needed = numVertices * 12 + (normals is not null ? numVertices * 12 : 0);
+        if (pos + needed > s.Length)
+        {
+            report.Error("VF-DFF-405", $"Geometry {index}: morph target data ({needed} bytes at offset {pos}) exceeds struct size {s.Length}; flags=0x{flags:X}, verts={numVertices}, tris={numTriangles}, morphs={numMorphTargets}.", path);
+            return null;
+        }
         for (var i = 0; i < numVertices; i++)
         {
-            var a = BinaryPrimitives.ReadSingleLittleEndian(s.AsSpan(pos, 4));
-            var b = BinaryPrimitives.ReadSingleLittleEndian(s.AsSpan(pos + 4, 4));
-            var c = BinaryPrimitives.ReadSingleLittleEndian(s.AsSpan(pos + 8, 4));
-            positions.Add(new Vector3(c, a, b));
+            var x = BinaryPrimitives.ReadSingleLittleEndian(s.AsSpan(pos, 4));
+            var y = BinaryPrimitives.ReadSingleLittleEndian(s.AsSpan(pos + 4, 4));
+            var z = BinaryPrimitives.ReadSingleLittleEndian(s.AsSpan(pos + 8, 4));
+            positions.Add(new Vector3(x, y, z));
             pos += 12;
         }
 
@@ -357,10 +364,10 @@ public sealed class DffReader : IVehicleReader
         {
             for (var i = 0; i < numVertices; i++)
             {
-                var a = BinaryPrimitives.ReadSingleLittleEndian(s.AsSpan(pos, 4));
-                var b = BinaryPrimitives.ReadSingleLittleEndian(s.AsSpan(pos + 4, 4));
-                var c = BinaryPrimitives.ReadSingleLittleEndian(s.AsSpan(pos + 8, 4));
-                normals.Add(new Vector3(c, a, b));
+                var x = BinaryPrimitives.ReadSingleLittleEndian(s.AsSpan(pos, 4));
+                var y = BinaryPrimitives.ReadSingleLittleEndian(s.AsSpan(pos + 4, 4));
+                var z = BinaryPrimitives.ReadSingleLittleEndian(s.AsSpan(pos + 8, 4));
+                normals.Add(new Vector3(x, y, z));
                 pos += 12;
             }
         }
@@ -655,6 +662,103 @@ public sealed class DffReader : IVehicleReader
         }
 
         return result;
+    }
+
+    /// <summary>
+    /// Some SA exporters (observed on one real mod) write mesh vertex components in a
+    /// cyclic order different from frame space, while stock SA DFFs store them in frame
+    /// space directly. Detects the right cyclic permutation per file from the assembled
+    /// vehicle: in frame space (X = side, Y = forward, Z = up) the length (Y) is the
+    /// largest world extent and the height (Z) the smallest. All three cyclic
+    /// permutations are proper rotations, so mirroring never occurs.
+    /// </summary>
+    private static void ResolveVertexAxes(Vehicle vehicle, Report report)
+    {
+        if (vehicle.Parts.Count == 0)
+        {
+            return;
+        }
+
+        var world = new Matrix4x4[vehicle.Skeleton.Count];
+        for (var i = 0; i < vehicle.Skeleton.Count; i++)
+        {
+            var bone = vehicle.Skeleton[i];
+            var parent = bone.ParentIndex >= 0 ? world[bone.ParentIndex] : Matrix4x4.Identity;
+            world[i] = bone.LocalTransform * parent;
+        }
+
+        (string Name, Func<Vector3, Vector3> Perm)[] candidates =
+        [
+            ("identity", static v => v),
+            ("cycle zxy", static v => new Vector3(v.Z, v.X, v.Y)),
+            ("cycle yzx", static v => new Vector3(v.Y, v.Z, v.X)),
+        ];
+
+        (string Name, Vector3 Size) Best = ("identity", default);
+        var bestScore = float.NegativeInfinity;
+        foreach (var (name, perm) in candidates)
+        {
+            var min = new Vector3(float.MaxValue);
+            var max = new Vector3(float.MinValue);
+            for (var i = 0; i < vehicle.Parts.Count; i++)
+            {
+                if (vehicle.Parts[i].Meshes.Count == 0 || i >= world.Length)
+                {
+                    continue;
+                }
+
+                var m = world[i];
+                foreach (var mesh in vehicle.Parts[i].Meshes)
+                {
+                    foreach (var p in mesh.Positions)
+                    {
+                        var w = Vector3.Transform(perm(p), m);
+                        min = Vector3.Min(min, w);
+                        max = Vector3.Max(max, w);
+                    }
+                }
+            }
+
+            var size = max - min;
+            // Frame-space sanity for a vehicle: forward (Y) must dominate the other
+            // extents (a car is much longer than wide or tall). Score = length /
+            // max(width, height); weak identity bonus breaks ties.
+            var score = size.Y / MathF.Max(MathF.Max(size.X, size.Z), 1e-3f);
+            score -= name == "identity" ? 0.05f : 0f;
+
+            if (score > bestScore)
+            {
+                bestScore = score;
+                Best = (name, size);
+            }
+        }
+
+        if (Best.Name != "identity")
+        {
+            var perm = candidates.First(c => c.Name == Best.Name).Perm;
+            foreach (var part in vehicle.Parts)
+            {
+                foreach (var mesh in part.Meshes)
+                {
+                    for (var i = 0; i < mesh.Positions.Count; i++)
+                    {
+                        mesh.Positions[i] = perm(mesh.Positions[i]);
+                    }
+
+                    if (mesh.Normals is null)
+                    {
+                        continue;
+                    }
+
+                    for (var i = 0; i < mesh.Normals.Count; i++)
+                    {
+                        mesh.Normals[i] = perm(mesh.Normals[i]);
+                    }
+                }
+            }
+        }
+
+        report.Info("VF-DFF-420", $"Vertex axes resolved to '{Best.Name}' (world size {Best.Size.X:F2} x {Best.Size.Y:F2} x {Best.Size.Z:F2}).");
     }
 
     // ---- unknown chunk reporting ----
