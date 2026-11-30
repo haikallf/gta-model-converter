@@ -218,29 +218,67 @@ export function renderViewerPage(root: HTMLElement): void {
   });
   root.querySelector("#empty-open")?.addEventListener("click", () => !bridge.available && fileInput.click());
 
-  // Drag & drop (host passes the path through a vf:open-path event in WebView2)
+  // Drag & drop. The drop handler is on the whole page (not just the canvas), so a
+  // file can be dropped anywhere. In the app the page receives the drop (WebView2
+  // forwards it) and the path goes to the host, so the engine reads the real
+  // format (.dff/.txd). In the browser only a blob URL is possible.
   const stage = root.querySelector("#stage") as HTMLElement;
   const dropzone = root.querySelector("#dropzone") as HTMLElement;
-  stage.addEventListener("dragover", (e) => {
+  const page = root.querySelector(".viewer-page") as HTMLElement;
+
+  const showDropzone = (on: boolean) => dropzone.classList.toggle("active", on);
+
+  for (const target of [page, stage]) {
+    target.addEventListener("dragover", (e) => {
+      e.preventDefault();
+      showDropzone(true);
+    });
+    target.addEventListener("dragleave", (e) => {
+      // Only hide when the pointer really left the page.
+      if (e.target === target) showDropzone(false);
+    });
+  }
+  page.addEventListener("dragend", () => showDropzone(false));
+
+  page.addEventListener("drop", (e) => {
     e.preventDefault();
-    dropzone.classList.add("active");
-  });
-  stage.addEventListener("dragleave", () => dropzone.classList.remove("active"));
-  stage.addEventListener("drop", (e) => {
-    e.preventDefault();
-    dropzone.classList.remove("active");
-    const custom = (e as unknown as CustomEvent<{ path: string }>).detail;
-    if (custom?.path) {
-      void load(custom.path, custom.path.split(/[\\/]/).pop() ?? "model");
+    showDropzone(false);
+    const file = e.dataTransfer?.files[0];
+    void bridge.log(`drop event: ${file?.name ?? "(no file)"} path=${(file as (File & { path?: string }) | undefined)?.path ?? "(none)"}`);
+    if (!file) return;
+
+    // Best case: hand the File to the host. WebView2 turns it into a
+    // CoreWebView2File with the absolute path.
+    if (bridge.available) {
+      void bridge.sendDroppedFile(file).then((sent) => {
+        if (sent) return;
+        return sendBytes(file);
+      });
       return;
     }
-    const file = e.dataTransfer?.files[0];
-    if (file) {
-      void openLocalGlbFile(file).then((r) => {
-        if (r.ok && r.glbUrl) void load(r.glbUrl, file.name);
-      });
-    }
+
+    // Browser fallback: only a blob URL is possible, so the file must be a glb.
+    void openLocalGlbFile(file).then((r) => {
+      if (r.ok && r.glbUrl) void load(r.glbUrl, file.name);
+      else if (r.error) toast(r.error);
+    });
   });
+
+  /** Fallback: send the file bytes to the host (used when no path is available). */
+  async function sendBytes(file: File): Promise<void> {
+    try {
+      const base64 = await fileToBase64(file);
+      const res = await bridge.openDroppedFile(file.name, base64);
+      if (res.ok && res.glbUrl) {
+        void load(res.glbUrl, res.fileName ?? file.name);
+        if (res.reportWarnings?.length) showWarnings(res.reportWarnings);
+      } else if (res.error) {
+        toast(res.error);
+      }
+    } catch (err) {
+      toast(String(err));
+    }
+  }
   document.addEventListener("vf:open-path", (e) => {
     const detail = (e as unknown as CustomEvent<{ path: string; url?: string }>).detail;
     if (detail?.url) void load(detail.url, detail.path.split(/[\\/]/).pop() ?? "model");
@@ -447,6 +485,18 @@ function eyeIcon(visible: boolean): string {
 
 function iconOk(): string {
   return '<svg class="icon" style="width:14px;height:14px" viewBox="0 0 24 24" fill="none"><path d="M4 9l4 4 8-8"/></svg>';
+}
+
+/** Read a dropped file as base64 (fallback when the OS gives no path). */
+async function fileToBase64(file: File): Promise<string> {
+  const buffer = await file.arrayBuffer();
+  const bytes = new Uint8Array(buffer);
+  let binary = "";
+  const chunk = 0x8000;
+  for (let i = 0; i < bytes.length; i += chunk) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunk));
+  }
+  return btoa(binary);
 }
 
 function iconFor(level: string): string {

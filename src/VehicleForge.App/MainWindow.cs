@@ -97,23 +97,52 @@ public sealed class MainWindow : Window, IDisposable
         grid.Children.Add(_webView);
         Content = grid;
         _webView.DefaultBackgroundColor = System.Drawing.Color.FromArgb(0x0A, 0x0A, 0x0A);
+        // External file drops must reach the page (the web layer hands the path to
+        // the host so the engine can read the real format).
+        _webView.AllowExternalDrop = true;
         Loaded += async (_, _) => await InitializeWebViewAsync();
         Closing += (_, _) => Dispose();
 
         // OS drag and drop of a model file onto the window.
-        AllowDrop = true;
-        DragOver += (_, e) =>
-        {
-            e.Effects = e.Data.GetDataPresent(DataFormats.FileDrop) ? DragDropEffects.Copy : DragDropEffects.None;
-            e.Handled = true;
-        };
-        Drop += (_, e) =>
-        {
-            if (e.Data.GetData(DataFormats.FileDrop) is string[] { Length: > 0 } files)
+        // WebView2 hosts its own OLE drop target that swallows the drag before the
+        // WPF window events fire, so the handlers are registered on the WebView2
+        // itself (routed events tunnel up to the window) and with
+        // handledEventsToo:true so an already-handled event still opens the file.
+        SetupFileDrop(_webView);
+    }
+
+    private void SetupFileDrop(System.Windows.UIElement element)
+    {
+        element.AllowDrop = true;
+        element.AddHandler(
+            UIElement.DragOverEvent,
+            new System.Windows.DragEventHandler((_, e) =>
             {
-                OpenPathInViewer(files[0]);
-            }
-        };
+                if (e.Data.GetDataPresent(DataFormats.FileDrop))
+                {
+                    e.Effects = DragDropEffects.Copy;
+                }
+                else
+                {
+                    e.Effects = DragDropEffects.None;
+                }
+
+                e.Handled = true;
+            }),
+            handledEventsToo: true);
+        element.AddHandler(
+            UIElement.DropEvent,
+            new System.Windows.DragEventHandler((_, e) =>
+            {
+                if (e.Data.GetData(DataFormats.FileDrop) is string[] { Length: > 0 } files)
+                {
+                    Log($"drop: {files[0]}");
+                    OpenPathInViewer(files[0]);
+                }
+
+                e.Handled = true;
+            }),
+            handledEventsToo: true);
     }
 
     private void AddCaptionButton(
@@ -163,6 +192,50 @@ public sealed class MainWindow : Window, IDisposable
         catch (Exception ex)
         {
             Log($"open failed: {ex}");
+        }
+    }
+
+    /// <summary>Open a file by path (from the web layer's drop handler).</summary>
+    private EngineBridge.OpenResult? OpenPath(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path))
+        {
+            return null;
+        }
+
+        Log($"openPath: {path}");
+        return _engine.OpenFile(path);
+    }
+
+    /// <summary>
+    /// Open a file that was dropped onto the page. The page sends the bytes when
+    /// the OS did not expose a path (some WebView2 drops).
+    /// </summary>
+    private EngineBridge.OpenResult? OpenDroppedFile(JsonElement? args)
+    {
+        if (args is null || !args.Value.TryGetProperty("name", out var nameEl))
+        {
+            return null;
+        }
+
+        var name = nameEl.GetString() ?? "model.dff";
+        if (!args.Value.TryGetProperty("base64", out var dataEl))
+        {
+            return null;
+        }
+
+        try
+        {
+            var bytes = Convert.FromBase64String(dataEl.GetString() ?? string.Empty);
+            var tempPath = Path.Combine(Path.GetTempPath(), $"vehicleforge-drop-{Guid.NewGuid():N}{Path.GetExtension(name)}");
+            File.WriteAllBytes(tempPath, bytes);
+            Log($"openDroppedFile: {name} ({bytes.Length} bytes) -> {tempPath}");
+            return _engine.OpenFile(tempPath);
+        }
+        catch (Exception ex)
+        {
+            Log($"openDroppedFile failed: {ex.Message}");
+            return new EngineBridge.OpenResult(false, Error: $"Could not read the dropped file: {ex.Message}");
         }
     }
 
@@ -227,10 +300,28 @@ public sealed class MainWindow : Window, IDisposable
         var id = -1;
         try
         {
+            // A dropped File arrives as an additional object (CoreWebView2File) and
+            // carries the absolute path - the reliable way to handle a drop.
+            if (e.AdditionalObjects is { Count: > 0 } additional)
+            {
+                foreach (var obj in additional)
+                {
+                    if (obj is CoreWebView2File file)
+                    {
+                        Log($"dropped file: {file.Path}");
+                        OpenPathInViewer(file.Path);
+                        return;
+                    }
+                }
+
+                Log($"dropped: {additional.Count} additional objects, none was a file");
+            }
+
             using var doc = JsonDocument.Parse(e.WebMessageAsJson);
             var root = doc.RootElement;
             if (!root.TryGetProperty("id", out var idEl) || !root.TryGetProperty("method", out var methodEl))
             {
+                // A message without an id (e.g. the dropped-file ping) is not a call.
                 return;
             }
 
@@ -242,6 +333,8 @@ public sealed class MainWindow : Window, IDisposable
             object? result = method switch
             {
                 "openFile" => OpenFileWithDialog(),
+                "openPath" => OpenPath(args?.GetString()),
+                "openDroppedFile" => OpenDroppedFile(args),
                 "getSettings" => _engine.GetSettings(),
                 "saveSettings" => SaveSettings(args),
                 "runDoctor" => _engine.RunDoctor(),

@@ -31,10 +31,15 @@ export interface BridgeOpenResult {
   checks?: BridgeCheckResult[];
   reportWarnings?: BridgeCheckResult[];
 }
-
 export interface Bridge {
   available: boolean;
   openFile(): Promise<BridgeOpenResult>;
+  /** Open a file by absolute path (used when a file is dropped onto the app). */
+  openPath(path: string): Promise<BridgeOpenResult>;
+  /** Open a file that was dropped onto the page (sent as base64 when no path is available). */
+  openDroppedFile(name: string, base64: string): Promise<BridgeOpenResult>;
+  /** Hand a dropped File to the host so it can read the real path (WebView2 API). */
+  sendDroppedFile(file: File): Promise<boolean>;
   getSettings(): Promise<BridgeSettings>;
   saveSettings(settings: BridgeSettings): Promise<BridgeSettings>;
   runDoctor(): Promise<BridgeCheckResult[]>;
@@ -117,6 +122,43 @@ class HostBridge implements Bridge {
       ok: false,
       error: err.message,
     }));
+  }
+
+  openPath(path: string): Promise<BridgeOpenResult> {
+    if (!this.available) return Promise.resolve({ ok: false, error: "Host bridge unavailable" });
+    return this.call<BridgeOpenResult>("openPath", path).catch((err: Error) => ({
+      ok: false,
+      error: err.message,
+    }));
+  }
+
+  openDroppedFile(name: string, base64: string): Promise<BridgeOpenResult> {
+    if (!this.available) return Promise.resolve({ ok: false, error: "Host bridge unavailable" });
+    return this.call<BridgeOpenResult>("openDroppedFile", { name, base64 }).catch((err: Error) => ({
+      ok: false,
+      error: err.message,
+    }));
+  }
+
+  /**
+   * Post the dropped File with `postMessageWithAdditionalObjects`. The host then
+   * receives a CoreWebView2File with the absolute path - the only reliable way
+   * to get the path of a file dropped from Explorer.
+   */
+  sendDroppedFile(file: File): Promise<boolean> {
+    const webview = window.chrome?.webview as
+      | { postMessageWithAdditionalObjects?: (msg: unknown, objs: unknown[]) => void }
+      | undefined;
+    if (!this.available || !webview?.postMessageWithAdditionalObjects) {
+      return Promise.resolve(false);
+    }
+
+    try {
+      webview.postMessageWithAdditionalObjects({ type: "fileDropped" }, [file]);
+      return Promise.resolve(true);
+    } catch {
+      return Promise.resolve(false);
+    }
   }
 
   getSettings(): Promise<BridgeSettings> {
