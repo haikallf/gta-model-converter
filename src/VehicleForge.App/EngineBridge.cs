@@ -100,15 +100,25 @@ public sealed class EngineBridge
             }
 
             var ext = Path.GetExtension(path).ToLowerInvariant();
-            if (ext is not ".dff")
+            if (ext is not ".dff" and not ".yft")
             {
                 return new OpenResult(false, Error: ext is ".txd" or ".ytd"
-                    ? "This is a texture dictionary; open the model (.dff) file instead."
-                    : $"Unsupported file type '{ext}'. Supported: .dff (SA models).");
+                    ? "This is a texture dictionary; open the model (.dff/.yft) file instead."
+                    : $"Unsupported file type '{ext}'. Supported: .dff (SA), .yft (V Legacy).");
             }
 
-            var vehicle = new DffReader().Read(path, new ReadOptions(), report);
-            AttachTextures(vehicle, path, report);
+            VehicleForge.Core.Ir.Vehicle vehicle;
+            if (ext == ".yft")
+            {
+                vehicle = new VehicleForge.Formats.Rage.YftReader().Read(path, new ReadOptions(), report);
+                AttachYtdTextures(vehicle, path, report);
+            }
+            else
+            {
+                vehicle = new DffReader().Read(path, new ReadOptions(), report);
+                AttachTextures(vehicle, path, report);
+            }
+
             AxisNormalize.Normalize(vehicle);
             IrValidator.Validate(vehicle, report);
 
@@ -187,6 +197,20 @@ public sealed class EngineBridge
         {
             report.Warn("VF-PREV-002", $"No sibling .txd found; the model will be untextured.");
         }
+    }
+
+    /// <summary>V vehicles take textures from the sibling .ytd.</summary>
+    private static void AttachYtdTextures(Vehicle vehicle, string yftPath, Report report)
+    {
+        var ytdPath = Path.ChangeExtension(yftPath, ".ytd");
+        if (!File.Exists(ytdPath))
+        {
+            report.Warn("VF-PREV-003", $"No sibling .ytd found at '{ytdPath}'; the model will be untextured.");
+            return;
+        }
+
+        var reader = new VehicleForge.Formats.Rage.YtdReader();
+        reader.ReadInto(vehicle, ytdPath, report);
     }
 
     private static string? NullIfEmpty(string? s) => string.IsNullOrWhiteSpace(s) ? null : s.Trim();

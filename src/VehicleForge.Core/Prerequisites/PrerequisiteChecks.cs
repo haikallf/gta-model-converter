@@ -76,13 +76,16 @@ public sealed class PrerequisiteChecks
         new P12ModLoader(_fs),
     ];
 
-    // ---- P1: CodeWalker.Core (stub; real detection in M3) ----
+    // ---- P1: CodeWalker.Core (real detection since M3: folder, DLL, load self-test) ----
+
+    /// <summary>Self-test hook the Rage wrapper registers at startup (keeps Core free of CodeWalker).</summary>
+    public static Func<string, string?>? CodeWalkerSelfTest { get; set; }
 
     private sealed class P1CodeWalker(IFileSystem fs) : IPrerequisiteCheck
     {
         public string Id => "P1";
 
-        public IReadOnlyCollection<string> JobTypes => ["convert"];
+        public IReadOnlyCollection<string> JobTypes => ["convert", "roundtrip"];
 
         public CheckResult Run(Settings s, JobContext job)
         {
@@ -98,6 +101,15 @@ public sealed class PrerequisiteChecks
                     $"'{path}' has no CodeWalker.Core.dll; V Legacy and Enhanced features will be limited.",
                     "Point this at the folder containing the built CodeWalker binaries.");
 
+            // Load + self-test through the Rage wrapper (P1 "loads and self-test passes").
+            var error = CodeWalkerSelfTest is { } test ? test(path) : null;
+            if (error is not null)
+            {
+                return new(Level.Warning, "PRE-P1-SELFTEST",
+                    $"CodeWalker.Core at '{path}' could not be loaded: {error}",
+                    "The DLL may be an incompatible build or its SharpDX files are missing.");
+            }
+
             return Ok(path);
         }
 
@@ -105,7 +117,7 @@ public sealed class PrerequisiteChecks
             new(Level.Warning, "PRE-P1-MISSING", message, fix ?? "Browse to the local CodeWalker build folder; it is not bundled for licence reasons.");
 
         private static CheckResult Ok(string path) =>
-            new(Level.Ok, "PRE-P1-OK", $"CodeWalker found at '{path}'.");
+            new(Level.Ok, "PRE-P1-OK", $"CodeWalker found at '{path}' and the self-test passed.");
     }
 
     // ---- P2: GTA V Legacy (stub; real detection in M3) ----

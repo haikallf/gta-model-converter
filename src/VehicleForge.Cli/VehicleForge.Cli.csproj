@@ -10,6 +10,7 @@
   <ItemGroup>
     <ProjectReference Include="..\VehicleForge.Core\VehicleForge.Core.csproj" />
     <ProjectReference Include="..\VehicleForge.Formats.Rw\VehicleForge.Formats.Rw.csproj" />
+    <ProjectReference Include="..\VehicleForge.Formats.Rage\VehicleForge.Formats.Rage.csproj" />
     <ProjectReference Include="..\VehicleForge.Preview\VehicleForge.Preview.csproj" />
   </ItemGroup>
 

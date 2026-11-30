@@ -38,3 +38,6 @@ node_modules/
 web/app/dist/
 web/viewer/dist/
 *.tsbuildinfo
+
+# local, uncommitted CodeWalker reference (M3, P1 licence rule)
+src/VehicleForge.Formats.Rage/CodeWalker.Local.props

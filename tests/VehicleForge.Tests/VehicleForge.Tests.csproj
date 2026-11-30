@@ -11,6 +11,7 @@
     <ProjectReference Include="..\..\src\VehicleForge.Core\VehicleForge.Core.csproj" />
     <ProjectReference Include="..\..\src\VehicleForge.App\VehicleForge.App.csproj" />
     <ProjectReference Include="..\..\src\VehicleForge.Formats.Rw\VehicleForge.Formats.Rw.csproj" />
+    <ProjectReference Include="..\..\src\VehicleForge.Formats.Rage\VehicleForge.Formats.Rage.csproj" />
     <ProjectReference Include="..\..\src\VehicleForge.Preview\VehicleForge.Preview.csproj" />
   </ItemGroup>
 

@@ -9,6 +9,7 @@ public static class Program
     {
         try
         {
+            VehicleForge.Formats.Rage.DoctorBridge.Register();
             var app = new Application { ShutdownMode = ShutdownMode.OnMainWindowClose };
             app.DispatcherUnhandledException += (_, e) =>
             {

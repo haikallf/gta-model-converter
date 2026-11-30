@@ -1,0 +1,46 @@
+#if RAGE_SUPPORT
+using CodeWalker.GameFiles;
+
+namespace VehicleForge.Formats.Rage;
+
+/// <summary>
+/// Loads loose .yft/.ytd resource files, both flavours found on disk:
+/// RSC7-headered compressed (OpenIV-style export) and the headerless
+/// decompressed bytes CodeWalker's ExtractFile produces (M0 spikes).
+/// </summary>
+internal static class ResourceFile
+{
+    /// <summary>Reads a resource file and returns the loaded entry + decompressed data.</summary>
+    public static (RpfResourceFileEntry Entry, byte[] Data) Read(byte[] fileBytes, int legacyVersion)
+    {
+        if (fileBytes.Length >= 16 && fileBytes.AsSpan(0, 4).SequenceEqual("RSC7"u8))
+        {
+            // Compressed OpenIV-style resource: strip the header, decompress the rest.
+            var entry = new RpfResourceFileEntry
+            {
+                SystemFlags = BitConverter.ToUInt32(fileBytes, 8),
+                GraphicsFlags = BitConverter.ToUInt32(fileBytes, 12),
+            };
+            var body = new byte[fileBytes.Length - 16];
+            Buffer.BlockCopy(fileBytes, 16, body, 0, body.Length);
+            var data = ResourceBuilder.Decompress(body) ?? body;
+            return (entry, data);
+        }
+
+        // Headerless decompressed resource data (CodeWalker ExtractFile output):
+        // build page flags from the size. The version must be supplied by the caller.
+        var legacy = new RpfResourceFileEntry
+        {
+            SystemFlags = RpfResourceFileEntry.GetFlagsFromSize(fileBytes.Length, 0),
+            GraphicsFlags = RpfResourceFileEntry.GetFlagsFromSize(0, (uint)legacyVersion),
+        };
+        return (legacy, fileBytes);
+    }
+}
+#else
+namespace VehicleForge.Formats.Rage;
+
+internal static class ResourceFile
+{
+}
+#endif

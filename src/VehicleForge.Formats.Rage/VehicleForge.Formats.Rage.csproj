@@ -1,0 +1,49 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <RootNamespace>VehicleForge.Formats.Rage</RootNamespace>
+    <!-- CodeWalker support is ON only when the local (git-ignored) props file exists. -->
+    <RageSupport Condition="Exists('$(MSBuildThisFileDirectory)CodeWalker.Local.props')">true</RageSupport>
+    <RageSupport Condition="'$(RageSupport)' == ''">false</RageSupport>
+    <DefineConstants Condition="'$(RageSupport)' == 'true'">$(DefineConstants);RAGE_SUPPORT</DefineConstants>
+    <CodeWalkerLocalPropsLocation>$(MSBuildThisFileDirectory)CodeWalker.Local.props</CodeWalkerLocalPropsLocation>
+  </PropertyGroup>
+
+  <Import Project="CodeWalker.Local.props" Condition="Exists('CodeWalker.Local.props')" />
+
+  <!-- Bake the local distro folder into the source so the runtime can find the
+       DLL when the user has not configured a CodeWalker path in settings yet. -->
+  <Target Name="BakeCodeWalkerHome" BeforeTargets="BeforeCompile" Condition="'$(RageSupport)' == 'true'">
+    <PropertyGroup>
+      <BakedHomeEscaped>$([System.String]::Copy('$(CodeWalkerHome)').Replace('\', '\\'))</BakedHomeEscaped>
+    </PropertyGroup>
+    <WriteLinesToFile File="obj/BakedCodeWalkerHome.g.cs" Overwrite="true"
+      Lines="namespace VehicleForge.Formats.Rage%3B%0Ainternal static class BuildHomeBaked%0A%7B%0A    public const string Value = &quot;$(BakedHomeEscaped)&quot;%3B%0A%7D" />
+    <ItemGroup>
+      <Compile Include="obj/BakedCodeWalkerHome.g.cs" />
+    </ItemGroup>
+  </Target>
+
+
+  <ItemGroup Condition="'$(RageSupport)' == 'true'">
+    <Reference Include="CodeWalker.Core">
+      <HintPath>$(CodeWalkerHome)\CodeWalker.Core.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="SharpDX">
+      <HintPath>$(CodeWalkerHome)\SharpDX.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+    <Reference Include="SharpDX.Mathematics">
+      <HintPath>$(CodeWalkerHome)\SharpDX.Mathematics.dll</HintPath>
+      <Private>true</Private>
+    </Reference>
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\VehicleForge.Core\VehicleForge.Core.csproj" />
+    <ProjectReference Include="..\VehicleForge.Formats.Rw\VehicleForge.Formats.Rw.csproj" />
+  </ItemGroup>
+
+</Project>
