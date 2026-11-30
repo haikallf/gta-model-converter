@@ -6,6 +6,17 @@
     <IsPackable>false</IsPackable>
     <!-- Test methods use underscores (xUnit convention) -->
     <NoWarn>$(NoWarn);CA1707</NoWarn>
+    <!-- net8.0-windows drops System.IO from implicit usings; the test suite relies on it -->
+    <ImplicitUsings>exclude</ImplicitUsings>
   </PropertyGroup>
+
+  <ItemGroup>
+    <Using Include="System" />
+    <Using Include="System.IO" />
+    <Using Include="System.Collections.Generic" />
+    <Using Include="System.Linq" />
+    <Using Include="System.Threading.Tasks" />
+    <Using Include="System.Threading" />
+  </ItemGroup>
 
 </Project>

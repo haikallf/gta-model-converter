@@ -59,13 +59,43 @@ public sealed class GltfExporter
             var partMeshes = previewWheels.TryGetValue(part, out var wheelMeshes) ? wheelMeshes : part.Meshes;
             if (partMeshes.Count == 0) continue;
 
-            // SA ships damaged and low-detail variants overlapping the intact parts;
-            // the game shows only one at a time, so the preview exports the intact LOD0 set.
-            if (part.State == PartState.Damaged || Core.Mapping.FrameNameMap.IsLowDetail(part.Name)) continue;
+            // Low-detail variants overlap the intact parts and the game shows only one at
+            // a time, so they are skipped. Damaged variants ARE exported (as their own
+            // node) so the viewer can switch between intact and damaged.
+            if (Core.Mapping.FrameNameMap.IsLowDetail(part.Name)) continue;
 
             var node = part.BoneIndex >= 0 && part.BoneIndex < nodeBuilders.Length
                 ? nodeBuilders[part.BoneIndex]
                 : null;
+
+            // A damaged part is not bound to the intact bone node: it needs its own node
+            // so the viewer can toggle it independently.
+            if (part.State == PartState.Damaged)
+            {
+                var damagedNode = new NodeBuilder(part.Name);
+                damagedNode.Extras = new System.Text.Json.Nodes.JsonObject
+                {
+                    ["vfPartState"] = "Damaged",
+                    ["vfPartName"] = part.Name,
+                    ["vfVariantBase"] = Core.Mapping.FrameNameMap.VariantBaseName(part.Name),
+                };
+                foreach (var mesh in partMeshes)
+                {
+                    scene.AddRigidMesh(BuildMesh(mesh, materialBuilders, report), damagedNode);
+                }
+
+                continue;
+            }
+
+            if (node is not null)
+            {
+                node.Extras = new System.Text.Json.Nodes.JsonObject
+                {
+                    ["vfPartState"] = "Intact",
+                    ["vfPartName"] = part.Name,
+                    ["vfVariantBase"] = Core.Mapping.FrameNameMap.VariantBaseName(part.Name),
+                };
+            }
 
             foreach (var mesh in partMeshes)
             {

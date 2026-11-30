@@ -1,3 +1,4 @@
+using System.IO;
 using VehicleForge.Core;
 using VehicleForge.Core.Prerequisites;
 using Xunit;

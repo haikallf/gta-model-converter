@@ -32,3 +32,9 @@ tests/local.settings.json
 
 # NuGet
 *.nupkg
+
+# Web layer (M2): node_modules and build output must not be committed
+node_modules/
+web/app/dist/
+web/viewer/dist/
+*.tsbuildinfo

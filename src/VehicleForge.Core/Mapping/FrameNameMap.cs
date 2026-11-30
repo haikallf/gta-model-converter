@@ -80,4 +80,23 @@ public static class FrameNameMap
     /// <summary>True when the frame is a low-detail variant (suffix _vlo).</summary>
     public static bool IsLowDetail(string frameName) =>
         frameName.Trim().EndsWith("_vlo", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// The part name shared by the variants of one part. SA names the intact part
+    /// "&lt;base&gt;_dummy" or "&lt;base&gt;_ok" and the damaged one "&lt;base&gt;_dam";
+    /// stripping the suffix lets the preview pair them.
+    /// </summary>
+    public static string VariantBaseName(string frameName)
+    {
+        var name = frameName.Trim();
+        foreach (var suffix in new[] { "_dummy", "_ok", "_dam", "_vlo" })
+        {
+            if (name.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
+            {
+                return name[..^suffix.Length];
+            }
+        }
+
+        return name;
+    }
 }

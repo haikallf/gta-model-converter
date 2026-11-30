@@ -21,6 +21,12 @@ public sealed class Settings
 
     public string? OutputPath { get; set; }
 
+    /// <summary>Liquid glass surfaces (D18): off, on, or auto (auto drops below 60 fps).</summary>
+    public string Glass { get; set; } = "auto";
+
+    /// <summary>UI theme: dark or light. Empty means "follow Windows".</summary>
+    public string? Theme { get; set; }
+
     public static string DefaultFilePath => Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
         "VehicleForge", "settings.json");

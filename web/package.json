@@ -1,0 +1,15 @@
+{
+  "name": "vehicleforge-web",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "workspaces": [
+    "app",
+    "viewer"
+  ],
+  "scripts": {
+    "dev": "npm run dev -w app",
+    "build": "npm run build -w app",
+    "test": "npm run test -w viewer"
+  }
+}

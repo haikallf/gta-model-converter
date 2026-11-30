@@ -1,0 +1,196 @@
+import "./styles/tokens.css";
+import "./styles/base.css";
+import "./styles/app.css";
+import { renderViewerPage } from "./app/viewerPage.js";
+import { renderSettingsPage, type SettingsState } from "./app/settingsPage.js";
+import { renderStyleGuide } from "./styleguide/styleguide.js";
+import { runWizard } from "./app/wizard.js";
+import { bridge } from "./bridge/bridge.js";
+
+export type Page = "viewer" | "settings" | "styleguide";
+
+export interface AppShell {
+  setPage(page: Page): void;
+  el: HTMLElement;
+}
+
+const html = String.raw;
+
+function shell(): string {
+  return html`
+    <div class="app-shell">
+    <div class="titlebar" id="titlebar">
+      <div class="titlebar-drag">
+        <span class="titlebar-title">VehicleForge</span>
+      </div>
+      <div class="titlebar-buttons">
+        <button class="titlebar-btn" id="btn-minimize" aria-label="Minimize window">&#x2013;</button>
+        <button class="titlebar-btn" id="btn-maximize" aria-label="Maximize window">&#x25A1;</button>
+        <button class="titlebar-btn titlebar-close" id="btn-close" aria-label="Close window">&#x2715;</button>
+      </div>
+    </div>
+    <div class="app-body">
+      <nav class="sidebar" aria-label="Main navigation">
+        <button class="sidebar-item" data-page="viewer" aria-current="page">
+          <svg class="icon" viewBox="0 0 24 24" fill="none"><path d="M4 8l8-4 8 4-8 4z"/><path d="M4 8v8l8 4 8-4V8"/><path d="M4 8l8 4 8-4"/></svg>
+          <span>Viewer</span>
+        </button>
+        <button class="sidebar-item" data-page="settings">
+          <svg class="icon" viewBox="0 0 24 24" fill="none"><circle cx="12" cy="12" r="3"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.5 5.5l2 2M16.5 16.5l2 2M18.5 5.5l-2 2M7.5 16.5l-2 2"/></svg>
+          <span>Settings</span>
+        </button>
+        <button class="sidebar-item" data-page="styleguide" title="Style guide (dev)">
+          <svg class="icon" viewBox="0 0 24 24" fill="none"><path d="M12 4a8 8 0 1 0 .5 16c1.5 0 2-1 1.5-2s0-2 1.5-2H19a2 2 0 0 0 2-2 8 8 0 0 0-9-10z"/></svg>
+          <span>Style</span>
+        </button>
+        <div class="sidebar-footer">
+          <button class="btn btn-ghost" id="btn-open">Open file</button>
+        </div>
+      </nav>
+      <main id="page-root" class="page-root"></main>
+    </div>
+    <footer class="statusbar">
+      <span id="status-checks" class="status"></span>
+      <span class="spacer"></span>
+      <span id="status-file" class="mono text-faint"></span>
+      <span id="status-fps" class="chip" hidden></span>
+    </footer>
+    </div>
+  `;
+}
+
+export function mountApp(root: HTMLElement): AppShell {
+  root.innerHTML = shell();
+
+  const pageRoot = root.querySelector("#page-root") as HTMLElement;
+  const state: SettingsState = {};
+
+  const show = (page: Page) => {
+    pageRoot.replaceChildren();
+    if (page === "viewer") {
+      renderViewerPage(pageRoot);
+    } else if (page === "settings") {
+      renderSettingsPage(pageRoot, state);
+    } else {
+      renderStyleGuide(pageRoot);
+    }
+    for (const btn of root.querySelectorAll(".sidebar-item") as NodeListOf<HTMLElement>) {
+      const active = btn.dataset.page === page;
+      btn.setAttribute("aria-current", active ? "page" : "false");
+    }
+  };
+
+  for (const btn of root.querySelectorAll(".sidebar-item") as NodeListOf<HTMLButtonElement>) {
+    btn.addEventListener("click", () => show(btn.dataset.page as Page));
+  }
+
+  // Title bar window controls via the host bridge; no-ops in a plain browser.
+  const minimize = root.querySelector("#btn-minimize") as HTMLButtonElement;
+  const maximize = root.querySelector("#btn-maximize") as HTMLButtonElement;
+  const close = root.querySelector("#btn-close") as HTMLButtonElement;
+  minimize?.addEventListener("click", () => void bridge.windowAction("minimize"));
+  maximize?.addEventListener("click", () => void bridge.windowAction("maximize"));
+  close?.addEventListener("click", () => void bridge.windowAction("close"));
+
+  root.querySelector("#btn-open")?.addEventListener("click", () => {
+    void document.dispatchEvent(new CustomEvent("vf:open"));
+  });
+
+  document.addEventListener("vf:navigate", (ev) => {
+    show((ev as CustomEvent<Page>).detail);
+  });
+
+  const theme = localStorage.getItem("vf-theme") ?? "dark";
+  document.documentElement.dataset.theme = theme;
+  document.documentElement.dataset.glass = localStorage.getItem("vf-glass") ?? "auto";
+
+  // The host settings win over the browser defaults (the app is the source of truth).
+  if (bridge.available) {
+    void bridge.getSettings().then((settings) => {
+      if (settings.theme) {
+        document.documentElement.dataset.theme = settings.theme;
+        localStorage.setItem("vf-theme", settings.theme);
+      }
+
+      if (settings.glass) {
+        document.documentElement.dataset.glass = settings.glass;
+        localStorage.setItem("vf-glass", settings.glass);
+      }
+    }).catch(() => undefined);
+  }
+
+  show("viewer");
+  void refreshStatusBar(root);
+  void maybeRunWizard(root);
+
+  return { setPage: show, el: root };
+}
+
+/**
+ * First run: no settings file yet, so the wizard steps through the directories.
+ * The wizard is skippable; features that need a missing path are disabled with
+ * a reason instead of blocking the app.
+ */
+async function maybeRunWizard(root: HTMLElement): Promise<void> {
+  const done = localStorage.getItem("vf-wizard-done");
+  if (done === "1") return;
+
+  if (bridge.available) {
+    try {
+      const settings = await bridge.getSettings();
+      const hasAny = Object.values(settings).some((v) => !!v);
+      if (hasAny) {
+        localStorage.setItem("vf-wizard-done", "1");
+        return;
+      }
+    } catch {
+      return;
+    }
+  }
+
+  const overlay = document.createElement("div");
+  overlay.id = "wizard-overlay";
+  root.appendChild(overlay);
+  runWizard(overlay, async (result) => {
+    localStorage.setItem("vf-wizard-done", "1");
+    overlay.remove();
+    if (result.completed && bridge.available) {
+      try {
+        await bridge.saveSettings(result.settings);
+      } catch {
+        // the settings page can retry
+      }
+    }
+    await refreshStatusBar(root);
+  });
+}
+
+async function refreshStatusBar(root: HTMLElement): Promise<void> {
+  const el = root.querySelector("#status-checks") as HTMLElement | null;
+  if (!el) return;
+  if (!bridge.available) {
+    el.className = "status status-warn";
+    el.innerHTML = `<svg class="icon" viewBox="0 0 24 24" fill="none"><path d="M12 4l9 16H3z"/><path d="M12 11v4"/></svg> <span>Browser dev mode &middot; prerequisites checked in the app host</span>`;
+    return;
+  }
+  try {
+    const checks = await bridge.runDoctor();
+    const blocked = checks.filter((c) => c.level === "Blocked").length;
+    const warn = checks.filter((c) => c.level === "Warning").length;
+    const level = blocked > 0 ? "error" : warn > 0 ? "warn" : "ok";
+    const icon =
+      level === "ok"
+        ? '<svg class="icon" viewBox="0 0 24 24" fill="none"><path d="M4 9l4 4 8-8"/></svg>'
+        : '<svg class="icon" viewBox="0 0 24 24" fill="none"><path d="M12 4l9 16H3z"/><path d="M12 11v4"/></svg>';
+    const label =
+      blocked > 0 ? `${blocked} blocked` : warn > 0 ? `${warn} warnings` : "Prerequisites OK";
+    el.className = `status status-${level}`;
+    el.innerHTML = `${icon}<span>${label}</span>`;
+    el.title = checks.map((c) => `${c.code}: ${c.message}`).join("\n");
+  } catch {
+    el.className = "status status-warn";
+    el.textContent = "Doctor unavailable";
+  }
+}
+
+mountApp(document.getElementById("app") as HTMLElement);

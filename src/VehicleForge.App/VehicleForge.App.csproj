@@ -1,0 +1,31 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <Description>VehicleForge preview UI host</Description>
+    <RootNamespace>VehicleForge.App</RootNamespace>
+    <!-- WebView2 + WPF analyzers hit a few inherited rules -->
+    <NoWarn>$(NoWarn);CA1416;CA1852;CA1848</NoWarn>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\VehicleForge.Core\VehicleForge.Core.csproj" />
+    <ProjectReference Include="..\VehicleForge.Formats.Rw\VehicleForge.Formats.Rw.csproj" />
+    <ProjectReference Include="..\VehicleForge.Preview\VehicleForge.Preview.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Web.WebView2" />
+  </ItemGroup>
+
+  <!-- Copy the built web assets next to the exe so the app runs without a dev server. -->
+  <ItemGroup>
+    <None Include="..\..\web\app\dist\**\*"
+          Link="web\%(RecursiveDir)%(Filename)%(Extension)"
+          CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>

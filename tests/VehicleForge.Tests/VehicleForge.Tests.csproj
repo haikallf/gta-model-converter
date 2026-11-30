@@ -2,11 +2,14 @@
 
   <PropertyGroup>
     <IsPackable>false</IsPackable>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <UseWPF>true</UseWPF>
     <Description>VehicleForge unit, reader, golden and CLI tests</Description>
   </PropertyGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\VehicleForge.Core\VehicleForge.Core.csproj" />
+    <ProjectReference Include="..\..\src\VehicleForge.App\VehicleForge.App.csproj" />
     <ProjectReference Include="..\..\src\VehicleForge.Formats.Rw\VehicleForge.Formats.Rw.csproj" />
     <ProjectReference Include="..\..\src\VehicleForge.Preview\VehicleForge.Preview.csproj" />
   </ItemGroup>

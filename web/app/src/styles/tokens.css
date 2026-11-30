@@ -1,0 +1,94 @@
+/* VehicleForge design tokens. Source of truth: markdowns/10-ui-design-system.md.
+   Dark is the default; light is the sibling theme. Tune values on screen, keep names. */
+
+:root,
+[data-theme="dark"] {
+  --bg: #0A0A0A;
+  --bg-raised: #111111;
+  --bg-sunken: #070707;
+  --line: #222222;
+  --line-strong: #333333;
+  --text: #EDEDED;
+  --text-dim: #A1A1A1;
+  --text-faint: #6B6B6B;
+  --accent: #FFFFFF;
+  --accent-fg: #000000;
+  --status-warn: #C9A66B;
+  --status-error: #D07A7A;
+  --status-ok: #9AA39A;
+  --glass-blur: 24px;
+  --shadow-soft: 0 8px 32px rgba(0, 0, 0, 0.35);
+  --grid-line: #1C1C1C;
+}
+
+[data-theme="light"] {
+  --bg: #FAFAFA;
+  --bg-raised: #FFFFFF;
+  --bg-sunken: #F2F2F2;
+  --line: #E4E4E4;
+  --line-strong: #CFCFCF;
+  --text: #111111;
+  --text-dim: #5C5C5C;
+  --text-faint: #8A8A8A;
+  --accent: #000000;
+  --accent-fg: #FFFFFF;
+  --status-warn: #8A6A2B;
+  --status-error: #A33B3B;
+  --status-ok: #4F5B4F;
+  --glass-blur: 24px;
+  --shadow-soft: 0 8px 32px rgba(0, 0, 0, 0.12);
+  --grid-line: #DCDCDC;
+}
+
+@media (prefers-color-scheme: light) {
+  :root:not([data-theme]) {
+    --bg: #FAFAFA;
+    --bg-raised: #FFFFFF;
+    --bg-sunken: #F2F2F2;
+    --line: #E4E4E4;
+    --line-strong: #CFCFCF;
+    --text: #111111;
+    --text-dim: #5C5C5C;
+    --text-faint: #8A8A8A;
+    --accent: #000000;
+    --accent-fg: #FFFFFF;
+    --status-warn: #8A6A2B;
+    --status-error: #A33B3B;
+    --status-ok: #4F5B4F;
+    --glass-blur: 24px;
+    --shadow-soft: 0 8px 32px rgba(0, 0, 0, 0.12);
+    --grid-line: #DCDCDC;
+  }
+}
+
+/* Type scale: 11 / 12 / 13 (base) / 15 / 18 / 24. Weights 400/500/600 only. */
+:root {
+  --font-ui: "Inter", system-ui, "Segoe UI Variable", "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", "Geist Mono", ui-monospace, "Cascadia Mono", Consolas, monospace;
+
+  --fs-11: 11px;
+  --fs-12: 12px;
+  --fs-13: 13px;
+  --fs-15: 15px;
+  --fs-18: 18px;
+  --fs-24: 24px;
+
+  /* 4px spacing grid: 4, 8, 12, 16, 24, 32. */
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-6: 24px;
+  --sp-8: 32px;
+
+  /* Radii: 6 controls, 10 cards, 14 floating, full chips. */
+  --r-ctl: 6px;
+  --r-card: 10px;
+  --r-float: 14px;
+  --r-chip: 999px;
+
+  --ease-out: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --dur-fast: 120ms;
+  --dur-mid: 200ms;
+  --focus-ring: 2px;
+}
