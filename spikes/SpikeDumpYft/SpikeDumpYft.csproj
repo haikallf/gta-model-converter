@@ -1,0 +1,30 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>disable</Nullable>
+    <AssemblyName>spike-dump-yft</AssemblyName>
+    <RootNamespace>GtaAssetConverter.Spikes</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- The locally built CodeWalker.Core (cloned outside this repo; never committed).
+         Override with: dotnet build -p:CodeWalkerHome="<path>" -->
+    <Reference Include="CodeWalker.Core">
+      <HintPath>$(CodeWalkerHome)\CodeWalker.Core.dll</HintPath>
+    </Reference>
+    <Reference Include="SharpDX.Mathematics">
+      <HintPath>$(CodeWalkerHome)\SharpDX.Mathematics.dll</HintPath>
+    </Reference>
+    <Reference Include="SharpDX">
+      <HintPath>$(CodeWalkerHome)\SharpDX.dll</HintPath>
+    </Reference>
+  </ItemGroup>
+
+  <PropertyGroup Condition="'$(CodeWalkerHome)' == ''">
+    <!-- Default: the local CodeWalker source build used by the app. -->
+    <CodeWalkerHome>E:\GTA Models\Tools\CodeWalker-src\CodeWalker.Core\bin\Release\netstandard2.0</CodeWalkerHome>
+  </PropertyGroup>
+
+</Project>

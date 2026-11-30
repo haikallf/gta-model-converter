@@ -283,7 +283,7 @@ public sealed class SaToLegacyWriter
             var newGeometries = new List<DrawableGeometry>();
             foreach (var group in meshes.GroupBy(m => m.MaterialIndex))
             {
-                var geometry = BuildGeometry(group.ToList(), drawable, report);
+                var geometry = BuildGeometry(group.ToList(), drawable, boneIndex, report);
                 if (geometry is not null)
                 {
                     newGeometries.Add(geometry);
@@ -361,7 +361,7 @@ public sealed class SaToLegacyWriter
     }
 
     /// <summary>Builds one DrawableGeometry from IR meshes of one material.</summary>
-    private static DrawableGeometry? BuildGeometry(List<Mesh> meshes, FragDrawable drawable, Report report)
+    private static DrawableGeometry? BuildGeometry(List<Mesh> meshes, FragDrawable drawable, int boneIndex, Report report)
     {
         var positions = new List<Vector3>();
         var normals = new List<Vector3>();
@@ -397,11 +397,21 @@ public sealed class SaToLegacyWriter
             return null;
         }
 
-        // Vertex declaration: PNCT (position, normal, texcoord) — the default
-        // unskinned vehicle layout. Built from the template's first geometry to
-        // inherit the correct VertexDeclaration identity.
+        // The geometry's bone palette: skin indices refer to entries of this list,
+        // not to the skeleton directly. The template's palette (all 80 bones) is
+        // inherited; an empty palette makes the skinned mesh unrenderable.
         var templateGeom = drawable.DrawableModels?.High?.FirstOrDefault()?.Geometries?.FirstOrDefault();
         var info = templateGeom?.VertexBuffer?.Info;
+        var bonePalette = templateGeom?.BoneIds ?? [];
+        var paletteSlot = Array.IndexOf(bonePalette, (ushort)Math.Clamp(boneIndex, 0, ushort.MaxValue));
+        if (paletteSlot < 0)
+        {
+            // The model's bone is not in the palette: fall back to the first entry.
+            paletteSlot = 0;
+            report.Warn("VF-SAW-307",
+                $"Bone {boneIndex} is not in the template's bone palette; the geometry binds to palette entry 0.",
+                drawable.Name);
+        }
 
         var vertexStride = info?.Stride ?? 36;
         var vertexBytes = new byte[positions.Count * vertexStride];
@@ -422,14 +432,21 @@ public sealed class SaToLegacyWriter
             VertexBytes = vertexBytes,
         };
 
-        // Component indices from the declaration letters (PNCT: P=0, N=1, T=2).
-        var letters = YftReader.VertexLetters(vd.VertexType);
-        var normalIndex = letters.Contains('N') ? letters.IndexOf('N') : -1;
-        var texIndex = letters.Contains('T') ? letters.IndexOf('T') : -1;
+        // Component indices from the declaration's semantic bits (VertexSemantics:
+        // 0=Position, 1=BlendWeights, 2=BlendIndices, 3=Normal, 4/5=Colour, 6=TexCoord).
+        // The template's vehicle layout is skinned (PBBNCTT), so the blend weights
+        // and indices MUST be written: a vertex with zero weights collapses to the
+        // origin and does not render at all (verified M5).
+        var normalIndex = ComponentIndex(declaration.Flags, VertexSemantics.Normal);
+        var texIndex = ComponentIndex(declaration.Flags, VertexSemantics.TexCoord0);
+        var colourIndex = ComponentIndex(declaration.Flags, VertexSemantics.Colour0);
+        var weightsIndex = ComponentIndex(declaration.Flags, VertexSemantics.BlendWeights);
+        var indicesIndex = ComponentIndex(declaration.Flags, VertexSemantics.BlendIndices);
+        var positionIndex = ComponentIndex(declaration.Flags, VertexSemantics.Position);
 
         for (var i = 0; i < positions.Count; i++)
         {
-            vd.SetVector3(i, 0, new SharpDX.Vector3(positions[i].X, positions[i].Y, positions[i].Z));
+            vd.SetVector3(i, positionIndex, new SharpDX.Vector3(positions[i].X, positions[i].Y, positions[i].Z));
             if (normalIndex >= 0)
             {
                 var n = normals[i];
@@ -440,6 +457,26 @@ public sealed class SaToLegacyWriter
             {
                 var uv = uvs[i];
                 vd.SetVector2(i, texIndex, new SharpDX.Vector2(uv.X, uv.Y));
+            }
+
+            // Blend data: rigid bind to the model's bone with full weight. The
+            // stock layout puts the single influence in slot 2 (weights
+            // (0,0,255,0), indices (0,0,bone,0)) — the renderer expects that
+            // exact shape (verified against stock sultan).
+            if (weightsIndex >= 0)
+            {
+                vd.SetColour(i, weightsIndex, new SharpDX.Color(0, 0, 255, 0));
+            }
+
+            if (indicesIndex >= 0)
+            {
+                vd.SetColour(i, indicesIndex, new SharpDX.Color(0, 0, paletteSlot, 0));
+            }
+
+            // Vertex colour: opaque white (alpha 255) — a zero alpha hides the mesh.
+            if (colourIndex >= 0)
+            {
+                vd.SetColour(i, colourIndex, new SharpDX.Color(255, 255, 255, 255));
             }
         }
 
@@ -467,13 +504,26 @@ public sealed class SaToLegacyWriter
             IndicesCount = (uint)indices.Count,
             TrianglesCount = (uint)(indices.Count / 3),
             VertexStride = (ushort)vertexStride,
-            BoneIds = [],
-            BoneIdsCount = 0,
+            BoneIds = bonePalette,
+            BoneIdsCount = (ushort)bonePalette.Length,
+            BoneIdsPointer = 0,
         };
 
         _ = hasNormals;
         _ = hasUvs;
         return geometry;
+    }
+
+    /// <summary>
+    /// The component index of a semantic in a vertex declaration (the semantic's
+    /// bit position), or -1 when the declaration does not carry it. The letters
+    /// of VertexType ("PBBNCTT") are in a different order than the semantics,
+    /// so the declaration's flags are the reliable source.
+    /// </summary>
+    private static int ComponentIndex(uint flags, VertexSemantics semantic)
+    {
+        var bit = (int)semantic;
+        return ((flags >> bit) & 1) == 1 ? bit : -1;
     }
 
     // ---- shaders ----
