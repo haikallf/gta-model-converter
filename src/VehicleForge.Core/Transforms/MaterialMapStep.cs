@@ -30,13 +30,21 @@ public sealed class MaterialMapStep : ITransformStep
     public Vehicle Apply(Vehicle vehicle, TransformContext context, Report report)
     {
         var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase); // material name -> shader
-        foreach (var material in vehicle.Materials)
+        var byIndex = new string[vehicle.Materials.Count];
+        for (var i = 0; i < vehicle.Materials.Count; i++)
         {
+            var material = vehicle.Materials[i];
             RefineRole(material, report);
-            map[material.Name] = ShaderFor(material);
+            byIndex[i] = ShaderFor(material);
+            map[material.Name] = byIndex[i];
         }
 
         vehicle.Extras["v.shaderMap"] = map;
+
+        // SA material names repeat across roles ("material:vehiclegrunge256" is both the
+        // primary and the secondary paint, "material:vehiclelights128" is both a plain
+        // and a marker-coloured light), so writers must resolve shaders by index.
+        vehicle.Extras["v.shaderByIndex"] = byIndex;
 
         var counts = vehicle.Materials.GroupBy(m => m.Role).OrderBy(g => g.Key);
         report.Info("VF-MAT-310",

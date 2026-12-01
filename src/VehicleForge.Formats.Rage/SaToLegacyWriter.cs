@@ -64,16 +64,18 @@ public sealed class SaToLegacyWriter
             report.Warn("VF-SAW-300", "No rig on the IR (RigBuild not run?); geometry binds to template bones by name only.");
         }
 
-        // 2. Patch skeleton transforms from the SA frame positions (wheel bones first:
-        //    the game positions wheels from the skeleton).
+        // 2. Fit the SA model to the template's scale and ground reference, then patch
+        //    the skeleton: wheel bones go to the SA wheel positions, hinge bones to the
+        //    SA hinge origins, light bones onto the SA lamps.
         var world = ComputeWorldByIndex(vehicle);
+        var fit = ComputeFit(vehicle, skeleton, rig, world);
         var placed = CollectMeshes(vehicle, rig, world);
-        var lift = ComputeGroundLift(placed);
-        PatchSkeleton(vehicle, skeleton, rig, lift, report);
+        PatchSkeleton(vehicle, skeleton, rig, fit, world, placed, report);
 
         // 3. Replace the geometry of every LOD with the IR meshes (model space, skinned
-        //    to the template bone each part maps to).
-        var triangles = ReplaceGeometry(vehicle, drawable, placed, lift, report);
+        //    to the template bone each part maps to), and fill the wheel drawable.
+        var triangles = ReplaceGeometry(vehicle, drawable, placed, fit, report);
+        ReplaceWheels(vehicle, fragment, rig, world, fit, report);
 
         // 4. Replace the shader set from the IR materials (MaterialMap shader roles).
         //    The fragment's physics children (wheels, hubs, glass shards) keep their
@@ -125,14 +127,76 @@ public sealed class SaToLegacyWriter
 
     // ---- skeleton ----
 
+    /// <summary>How the SA model is fitted into the template's frame: uniform scale, then offset.</summary>
+    private sealed record Fit(float Scale, Vector3 Offset)
+    {
+        public static readonly Fit Identity = new(1f, Vector3.Zero);
+
+        public Vector3 Apply(Vector3 saModelPosition) => saModelPosition * Scale + Offset;
+    }
+
+    private static readonly string[] WheelBoneNames = ["wheel_lf", "wheel_rf", "wheel_lr", "wheel_rr"];
+
     /// <summary>
-    /// Move the template's wheel bones to the SA wheel positions. Only wheels are
-    /// moved: the template's body bones (chassis etc.) already form a valid V
-    /// skeleton, and SA frame transforms for doors/hoods would need pivot math
-    /// (RigBuild pivots) that is only trustworthy for doors on real test.
-    /// SA-to-V body offsets are applied at the geometry level instead.
+    /// SA cars are bigger than V cars and their origin is not the V one (V puts the
+    /// origin near axle height, not on the ground). The template's wheel layout is the
+    /// reference: scale so the SA wheelbase equals the template's, then translate so the
+    /// SA wheel centres land on the template's wheel centres.
     /// </summary>
-    private static void PatchSkeleton(Vehicle vehicle, Skeleton skeleton, VBoneRig? rig, float lift, Report report)
+    private static Fit ComputeFit(Vehicle vehicle, Skeleton skeleton, VBoneRig? rig, Matrix4x4[] world)
+    {
+        var bones = skeleton.Bones?.Items;
+        if (rig is null || bones is null || WheelBoneNames.Any(n => !rig.WheelPositions.ContainsKey(n)))
+        {
+            return Fit.Identity;
+        }
+
+        var templateWheels = new Dictionary<string, SharpDX.Vector3>(StringComparer.OrdinalIgnoreCase);
+        for (var i = 0; i < bones.Length; i++)
+        {
+            if (bones[i].Name is { } name && WheelBoneNames.Contains(name, StringComparer.OrdinalIgnoreCase))
+            {
+                templateWheels[name] = AbsoluteTranslation(bones, i);
+            }
+        }
+
+        if (templateWheels.Count != WheelBoneNames.Length)
+        {
+            return Fit.Identity;
+        }
+
+        var saFront = (rig.WheelPositions["wheel_lf"] + rig.WheelPositions["wheel_rf"]) / 2f;
+        var saRear = (rig.WheelPositions["wheel_lr"] + rig.WheelPositions["wheel_rr"]) / 2f;
+        var tplFront = (templateWheels["wheel_lf"] + templateWheels["wheel_rf"]) / 2f;
+        var tplRear = (templateWheels["wheel_lr"] + templateWheels["wheel_rr"]) / 2f;
+
+        var saWheelbase = MathF.Abs(saFront.Y - saRear.Y);
+        var tplWheelbase = MathF.Abs(tplFront.Y - tplRear.Y);
+        var scale = saWheelbase > 0.5f && tplWheelbase > 0.5f
+            ? Math.Clamp(tplWheelbase / saWheelbase, 0.5f, 1.5f)
+            : 1f;
+
+        var saCentre = (saFront + saRear) / 2f * scale;
+        var tplCentre = new Vector3((tplFront.X + tplRear.X) / 2f, (tplFront.Y + tplRear.Y) / 2f, (tplFront.Z + tplRear.Z) / 2f);
+        var offset = new Vector3(0f, tplCentre.Y - saCentre.Y, tplCentre.Z - saCentre.Z);
+        return new Fit(scale, offset);
+    }
+
+    /// <summary>
+    /// Wheels and the hinged panels are positioned by the skeleton. Wheel bones move to
+    /// the SA wheel positions; door/bonnet/boot bones move to the SA hinge origin (the SA
+    /// frame origin IS the hinge), otherwise the panel would swing about the template's
+    /// hinge and leave a gap; the light bones (corona and emissive anchors) move onto the
+    /// SA lamps. Children of a moved bone follow it.
+    /// </summary>
+    private static void PatchSkeleton(
+        Vehicle vehicle,
+        Skeleton skeleton,
+        VBoneRig? rig,
+        Fit fit,
+        Matrix4x4[] world,
+        List<PlacedMesh> placed,
+        Report report)
     {
         if (rig is null)
         {
@@ -145,40 +209,142 @@ public sealed class SaToLegacyWriter
             return;
         }
 
-        var moved = 0;
-
-        // Wheels: template bone translation := SA wheel world position (relative to
-        // the wheel's parent bone in the template).
-        foreach (var bone in bones)
+        var indexByName = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        for (var i = 0; i < bones.Length; i++)
         {
-            if (bone.Name is null || !rig.WheelPositions.TryGetValue(bone.Name, out var saPosition))
+            if (bones[i].Name is { } boneName)
+            {
+                indexByName.TryAdd(boneName, i);
+            }
+        }
+
+        // Moves a bone to a model-space position; its children follow (a door carries its window and handle bones).
+        bool MoveTo(string name, Vector3 target)
+        {
+            if (!indexByName.TryGetValue(name, out var index))
+            {
+                return false;
+            }
+
+            var bone = bones[index];
+            var parentWorld = bone.ParentIndex >= 0 && bone.ParentIndex < bones.Length
+                ? AbsoluteTranslation(bones, bone.ParentIndex)
+                : SharpDX.Vector3.Zero;
+            bone.Translation = new SharpDX.Vector3(target.X, target.Y, target.Z) - parentWorld;
+            bone.Scale = new SharpDX.Vector3(1, 1, 1);
+            return true;
+        }
+
+        // Wheels (and the hubs that sit on them).
+        var wheels = 0;
+        foreach (var (wheelName, saPosition) in rig.WheelPositions)
+        {
+            var target = fit.Apply(saPosition);
+            if (MoveTo(wheelName, target))
+            {
+                wheels++;
+            }
+
+            MoveTo(wheelName.Replace("wheel_", "hub_", StringComparison.OrdinalIgnoreCase), target);
+        }
+
+        // Hinges: the SA frame origin of each door/bonnet/boot.
+        var hinges = 0;
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var part in vehicle.Parts)
+        {
+            var isHinged = part.SemanticTag is SemanticTag.DoorFrontLeft or SemanticTag.DoorFrontRight
+                or SemanticTag.DoorRearLeft or SemanticTag.DoorRearRight or SemanticTag.Bonnet or SemanticTag.Boot;
+            if (!isHinged || part.BoneIndex < 0 || part.BoneIndex >= vehicle.Skeleton.Count)
             {
                 continue;
             }
 
-            // Compute the target local translation: subtract the parent's world
-            // translation (parents are assumed to carry no rotation for wheels —
-            // verified on stock vehicles where wheel parents are the root/chassis).
-            var parentWorld = bone.ParentIndex >= 0 && bone.ParentIndex < bones.Length
-                ? AbsoluteTranslation(bones, bone.ParentIndex)
-                : SharpDX.Vector3.Zero;
+            var saName = vehicle.Skeleton[part.BoneIndex].Name;
+            var vBone = rig.BoneMap.GetValueOrDefault(saName, saName);
+            if (!seen.Add(vBone))
+            {
+                continue;
+            }
 
-            bone.Translation = new SharpDX.Vector3(saPosition.X, saPosition.Y, saPosition.Z + lift) - parentWorld;
-            bone.Scale = new SharpDX.Vector3(1, 1, 1);
-            moved++;
+            var origin = world[part.BoneIndex].Translation;
+            if (MoveTo(vBone, fit.Apply(origin)))
+            {
+                hinges++;
+            }
         }
 
-        if (moved > 0)
+        // Lights: the centroid of each lamp's emissive geometry.
+        var lamps = ComputeLampCentroids(placed, fit);
+        var lampBones = 0;
+        foreach (var side in new[] { "l", "r" })
         {
-            skeleton.BuildTransformations();
-            report.Info("VF-SAW-312", $"Moved {moved} wheel bones to the SA positions.");
+            if (lamps.TryGetValue("headlight_" + side, out var head))
+            {
+                lampBones += MoveTo("headlight_" + side, head) ? 1 : 0;
+                lampBones += MoveTo("indicator_" + side + "f", head) ? 1 : 0;
+            }
+
+            if (lamps.TryGetValue("taillight_" + side, out var tail))
+            {
+                lampBones += MoveTo("taillight_" + side, tail) ? 1 : 0;
+                lampBones += MoveTo("reversinglight_" + side, tail) ? 1 : 0;
+                lampBones += MoveTo("brakelight_" + side, tail) ? 1 : 0;
+                lampBones += MoveTo("indicator_" + side + "r", tail) ? 1 : 0;
+            }
         }
-        else
+
+        skeleton.BuildTransformations();
+        report.Info("VF-SAW-312",
+            $"Fitted the SA model (scale {fit.Scale:F3}, offset {fit.Offset.X:F2}/{fit.Offset.Y:F2}/{fit.Offset.Z:F2}); moved {wheels} wheel, {hinges} hinge and {lampBones} light bones.");
+        if (wheels == 0)
         {
             report.Warn("VF-SAW-303", "No wheel bones matched the SA wheel positions; the template's skeleton is kept as-is.");
         }
     }
 
+    /// <summary>
+    /// Which light bone a vertex of an emissive (SA marker-colour) mesh belongs to:
+    /// front meshes drive the headlights, rear meshes the tail lights, split by X sign.
+    /// </summary>
+    private static string LampBoneName(Vector3 fittedPosition, bool frontMesh) =>
+        (frontMesh ? "headlight_" : "taillight_") + (fittedPosition.X < 0f ? "l" : "r");
+
+    private static IEnumerable<int> ReferencedVertices(Mesh mesh)
+    {
+        var seen = new HashSet<int>();
+        foreach (var index in mesh.Indices)
+        {
+            if (index >= 0 && index < mesh.Positions.Count && seen.Add(index))
+            {
+                yield return index;
+            }
+        }
+    }
+
+    private static Dictionary<string, Vector3> ComputeLampCentroids(List<PlacedMesh> placed, Fit fit)
+    {
+        var sums = new Dictionary<string, (Vector3 Sum, int Count)>(StringComparer.OrdinalIgnoreCase);
+        foreach (var item in placed.Where(p => p.IsLight))
+        {
+            var points = ReferencedVertices(item.Mesh)
+                .Select(i => fit.Apply(Vector3.Transform(item.Mesh.Positions[i], item.World)))
+                .ToList();
+            if (points.Count == 0)
+            {
+                continue;
+            }
+
+            var frontMesh = points.Average(p => p.Y) > 0f;
+            foreach (var p in points)
+            {
+                var key = LampBoneName(p, frontMesh);
+                sums[key] = sums.TryGetValue(key, out var s) ? (s.Sum + p, s.Count + 1) : (p, 1);
+            }
+        }
+
+        return sums.ToDictionary(kv => kv.Key, kv => kv.Value.Sum / kv.Value.Count, StringComparer.OrdinalIgnoreCase);
+    }
     private static SharpDX.Vector3 AbsoluteTranslation(CodeWalker.GameFiles.Bone[] bones, int index)
     {
         var position = new SharpDX.Vector3();
@@ -227,18 +393,21 @@ public sealed class SaToLegacyWriter
     // ---- geometry ----
 
     /// <summary>An IR mesh with the SA frame world matrix that places it in model space and its target V bone.</summary>
-    private sealed record PlacedMesh(Mesh Mesh, Matrix4x4 World, string VBone);
+    private sealed record PlacedMesh(Mesh Mesh, Matrix4x4 World, string VBone, bool IsLight = false);
 
     /// <summary>
     /// All renderable IR meshes: intact, highest-detail parts only. Mesh positions are
-    /// frame-local in the IR, so each carries its frame's world matrix.
+    /// frame-local in the IR, so each carries its frame's world matrix. The shared
+    /// "wheel" frame is excluded: it is one mesh the game instances on all four wheels,
+    /// so it goes into the wheel drawable instead (see ReplaceWheels).
     /// </summary>
     private static List<PlacedMesh> CollectMeshes(Vehicle vehicle, VBoneRig? rig, Matrix4x4[] world)
     {
         var placed = new List<PlacedMesh>();
         foreach (var part in vehicle.Parts)
         {
-            if (part.State != PartState.Intact || part.BoneIndex < 0 || part.BoneIndex >= vehicle.Skeleton.Count)
+            if (part.State != PartState.Intact || part.BoneIndex < 0 || part.BoneIndex >= vehicle.Skeleton.Count
+                || part.SemanticTag == SemanticTag.Wheel)
             {
                 continue;
             }
@@ -247,28 +416,14 @@ public sealed class SaToLegacyWriter
             var vBone = rig?.BoneMap.GetValueOrDefault(boneName, boneName) ?? boneName;
             foreach (var mesh in part.Meshes.Where(m => m.LodLevel == 0 && m.Positions.Count > 0 && m.Indices.Count >= 3))
             {
-                placed.Add(new PlacedMesh(mesh, world[part.BoneIndex], vBone));
+                var isLight = mesh.MaterialIndex >= 0 && mesh.MaterialIndex < vehicle.Materials.Count
+                    && vehicle.Materials[mesh.MaterialIndex].Role == MaterialRole.Light;
+                placed.Add(new PlacedMesh(mesh, world[part.BoneIndex], vBone, isLight));
             }
         }
 
         return placed;
     }
-
-    /// <summary>V vehicles stand with the wheels' lowest point at z=0; SA models usually do not.</summary>
-    private static float ComputeGroundLift(List<PlacedMesh> placed)
-    {
-        var minZ = float.MaxValue;
-        foreach (var item in placed)
-        {
-            foreach (var p in item.Mesh.Positions)
-            {
-                minZ = MathF.Min(minZ, Vector3.Transform(p, item.World).Z);
-            }
-        }
-
-        return minZ == float.MaxValue ? 0f : -minZ;
-    }
-
     private static DrawableModel[]?[] LodModelSets(FragDrawable drawable) =>
     [
         drawable.DrawableModels?.High,
@@ -306,7 +461,7 @@ public sealed class SaToLegacyWriter
         return result;
     }
 
-    private static T? FindByShaderName<T>(IReadOnlyDictionary<string, T> byName, string? shaderName) where T : class
+    private static DrawableGeometry? FindByShaderName(Dictionary<string, DrawableGeometry> byName, string? shaderName)
     {
         if (shaderName is null)
         {
@@ -330,7 +485,7 @@ public sealed class SaToLegacyWriter
     /// its part maps to. Lower LODs carry the same meshes: the template's own LOD
     /// geometry would otherwise keep shader ids from the shader set that is replaced.
     /// </summary>
-    private static int ReplaceGeometry(Vehicle vehicle, FragDrawable drawable, List<PlacedMesh> placed, float lift, Report report)
+    private static int ReplaceGeometry(Vehicle vehicle, FragDrawable drawable, List<PlacedMesh> placed, Fit fit, Report report)
     {
         var bones = drawable.Skeleton?.Bones?.Items;
         if (bones is null || placed.Count == 0)
@@ -356,9 +511,6 @@ public sealed class SaToLegacyWriter
             return 0;
         }
 
-        var shaderMap = vehicle.Extras.TryGetValue("v.shaderMap", out var mapObj) && mapObj is Dictionary<string, string> map
-            ? map
-            : [];
         var geometryShader = new Dictionary<DrawableGeometry, string>(ReferenceEqualityComparer.Instance);
         var unmapped = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
@@ -376,13 +528,12 @@ public sealed class SaToLegacyWriter
             var newGeometries = new List<DrawableGeometry>();
             foreach (var group in placed.GroupBy(p => p.Mesh.MaterialIndex).OrderBy(g => g.Key))
             {
-                var materialName = group.Key >= 0 && group.Key < vehicle.Materials.Count ? vehicle.Materials[group.Key].Name : null;
-                var shaderName = materialName is not null && shaderMap.TryGetValue(materialName, out var s) ? s : null;
+                var shaderName = ShaderRoleOf(vehicle, group.Key);
                 var template = FindByShaderName(templateByShader, shaderName) ?? fallbackTemplate;
 
                 foreach (var chunk in ChunkByVertexLimit(group.ToList()))
                 {
-                    var geometry = BuildGeometry(chunk, template, boneIndexByName, lift, drawable, unmapped, report);
+                    var geometry = BuildGeometry(chunk, template, boneIndexByName, fit, drawable, unmapped, report);
                     if (geometry is null)
                     {
                         continue;
@@ -399,12 +550,7 @@ public sealed class SaToLegacyWriter
 
             if (newGeometries.Count > 0)
             {
-                target.Geometries = newGeometries.ToArray();
-                target.GeometriesCount1 = (ushort)newGeometries.Count;
-                target.GeometriesCount2 = (ushort)newGeometries.Count;
-                target.GeometriesCount3 = (ushort)newGeometries.Count;
-                target.ShaderMapping = newGeometries.Select(g => g.ShaderID).ToArray();
-                target.BoundsData = BuildBoundsData(newGeometries);
+                AssignGeometries(target, newGeometries);
                 if (lodIndex == 0)
                 {
                     highTriangles = newGeometries.Sum(g => (int)g.TrianglesCount);
@@ -421,7 +567,7 @@ public sealed class SaToLegacyWriter
             report.Info("VF-SAW-308", $"SA part bound to template bone 0: no matching bone/palette entry for '{name}'.", name);
         }
 
-        report.Info("VF-SAW-313", $"Replaced geometry from {placed.Count} IR meshes, {highTriangles} triangles in the High LOD, ground lift {lift:F2} m.");
+        report.Info("VF-SAW-313", $"Replaced geometry from {placed.Count} IR meshes, {highTriangles} triangles in the High LOD, scale {fit.Scale:F3}.");
         if (highTriangles == 0)
         {
             report.Warn("VF-SAW-304", "No IR geometry could be written; output equals the template.", vehicle.Name);
@@ -430,7 +576,134 @@ public sealed class SaToLegacyWriter
         return highTriangles;
     }
 
-    private static string ShaderKey(string role, Material material) => $"{role}|{material.Textures.Diffuse}";
+    /// <summary>
+    /// The V shader for an IR material, resolved by material INDEX: SA material names repeat
+    /// across roles (the same "vehiclegrunge256" is primary paint in one slot and secondary
+    /// in the next), so a by-name lookup would give every duplicate the last role.
+    /// </summary>
+    private static string? ShaderRoleOf(Vehicle vehicle, int materialIndex)
+    {
+        if (vehicle.Extras.TryGetValue("v.shaderByIndex", out var obj) && obj is string[] byIndex
+            && materialIndex >= 0 && materialIndex < byIndex.Length)
+        {
+            return byIndex[materialIndex];
+        }
+
+        var material = materialIndex >= 0 && materialIndex < vehicle.Materials.Count ? vehicle.Materials[materialIndex] : null;
+        return material is not null
+            && vehicle.Extras.TryGetValue("v.shaderMap", out var mapObj) && mapObj is Dictionary<string, string> map
+            && map.TryGetValue(material.Name, out var shader)
+            ? shader
+            : null;
+    }
+
+    /// <summary>Shaders whose diffuse is the SA texture; the others keep the stock V textures (glass, tyres, paint).</summary>
+    private static bool UsesSaDiffuse(string role) =>
+        role.Equals("vehicle_mesh", StringComparison.OrdinalIgnoreCase)
+        || role.Equals("vehicle_lightsemissive", StringComparison.OrdinalIgnoreCase)
+        || role.Equals("vehicle_interior2", StringComparison.OrdinalIgnoreCase);
+
+    private static void AssignGeometries(DrawableModel target, List<DrawableGeometry> geometries)
+    {
+        target.Geometries = geometries.ToArray();
+        target.GeometriesCount1 = (ushort)geometries.Count;
+        target.GeometriesCount2 = (ushort)geometries.Count;
+        target.GeometriesCount3 = (ushort)geometries.Count;
+        target.ShaderMapping = geometries.Select(g => g.ShaderID).ToArray();
+        target.BoundsData = BuildBoundsData(geometries);
+    }
+
+    /// <summary>
+    /// The SA "wheel" frame is ONE mesh the game instances on all four wheels; V does the same
+    /// with the wheel_lf child drawable (the other wheel children are empty). The SA wheel,
+    /// scaled with the body, goes into that drawable centred on its bone and turned 180 degrees
+    /// about Z (the SA mesh is the right-hand wheel, the V drawable is the left-hand one).
+    /// </summary>
+    private static void ReplaceWheels(Vehicle vehicle, FragType fragment, VBoneRig? rig, Matrix4x4[] world, Fit fit, Report report)
+    {
+        var wheelPart = vehicle.Parts.FirstOrDefault(p => p.SemanticTag == SemanticTag.Wheel && p.State == PartState.Intact
+            && p.Meshes.Any(m => m.LodLevel == 0 && m.Positions.Count > 0 && m.Indices.Count >= 3));
+        var bones = fragment.Drawable?.Skeleton?.Bones?.Items;
+        var wheelBone = bones?.FirstOrDefault(b => string.Equals(b.Name, "wheel_lf", StringComparison.OrdinalIgnoreCase));
+        if (wheelPart is null || wheelBone is null)
+        {
+            report.Warn("VF-SAW-316", "No SA wheel mesh or no wheel_lf bone; the wheels keep the template's drawable.", vehicle.Name);
+            return;
+        }
+
+        FragDrawable? wheelDrawable = null;
+        foreach (var lod in new[] { fragment.PhysicsLODGroup?.PhysicsLOD1, fragment.PhysicsLODGroup?.PhysicsLOD2, fragment.PhysicsLODGroup?.PhysicsLOD3 })
+        {
+            wheelDrawable = lod?.Children?.data_items?
+                .FirstOrDefault(c => c?.BoneTag == wheelBone.Tag && c.Drawable1?.DrawableModels is not null)?.Drawable1;
+            if (wheelDrawable is not null)
+            {
+                break;
+            }
+        }
+
+        var template = wheelDrawable is null ? null : PickTargetModel(wheelDrawable.DrawableModels?.High)?.Geometries?.FirstOrDefault();
+        if (wheelDrawable is null || template?.VertexBuffer?.Info is null)
+        {
+            report.Warn("VF-SAW-316", "The template has no wheel_lf drawable to fill; the wheels keep the template's meshes.", vehicle.Name);
+            return;
+        }
+
+        var turn = Matrix4x4.CreateRotationZ(MathF.PI);
+        var placed = wheelPart.Meshes
+            .Where(m => m.LodLevel == 0 && m.Positions.Count > 0 && m.Indices.Count >= 3)
+            .Select(m => new PlacedMesh(m, turn, "wheel_lf"))
+            .ToList();
+        var wheelFit = new Fit(fit.Scale, Vector3.Zero);
+        var geometryShader = vehicle.Extras.TryGetValue("v.geometryShader", out var gsObj)
+            && gsObj is Dictionary<DrawableGeometry, string> gs ? gs : [];
+        var unmapped = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        var built = 0;
+        foreach (var models in LodModelSets(wheelDrawable))
+        {
+            var target = PickTargetModel(models);
+            if (target is null)
+            {
+                continue;
+            }
+
+            var geometries = new List<DrawableGeometry>();
+            foreach (var group in placed.GroupBy(p => p.Mesh.MaterialIndex).OrderBy(g => g.Key))
+            {
+                var role = ShaderRoleOf(vehicle, group.Key);
+                foreach (var chunk in ChunkByVertexLimit(group.ToList()))
+                {
+                    var geometry = BuildGeometry(chunk, template, [], wheelFit, wheelDrawable, unmapped, report);
+                    if (geometry is null)
+                    {
+                        continue;
+                    }
+
+                    if (role is not null)
+                    {
+                        geometryShader[geometry] = ShaderKey(role, vehicle.Materials[group.Key]);
+                    }
+
+                    geometries.Add(geometry);
+                }
+            }
+
+            if (geometries.Count > 0)
+            {
+                AssignGeometries(target, geometries);
+                built += geometries.Sum(g => (int)g.TrianglesCount);
+            }
+        }
+
+        UpdateBounds(wheelDrawable, report, "Wheel drawable");
+        vehicle.Extras["v.geometryShader"] = geometryShader;
+        vehicle.Extras["v.wheelDrawable"] = wheelDrawable;
+        report.Info("VF-SAW-316", $"Wheel drawable replaced with the SA wheel ({built} triangles over all LODs).");
+    }
+
+    private static string ShaderKey(string role, Material material) =>
+        UsesSaDiffuse(role) ? $"{role}|{material.Textures.Diffuse}" : role;
 
     private static IEnumerable<List<PlacedMesh>> ChunkByVertexLimit(List<PlacedMesh> meshes)
     {
@@ -481,7 +754,7 @@ public sealed class SaToLegacyWriter
         List<PlacedMesh> meshes,
         DrawableGeometry template,
         Dictionary<string, int> boneIndexByName,
-        float lift,
+        Fit fit,
         FragDrawable drawable,
         HashSet<string> unmapped,
         Report report)
@@ -494,26 +767,28 @@ public sealed class SaToLegacyWriter
         var uvs = new List<Vector2>();
         var slots = new List<int>();
         var indices = new List<ushort>();
-        var liftVector = new Vector3(0, 0, lift);
 
         foreach (var item in meshes)
         {
             var mesh = item.Mesh;
             var baseVertex = positions.Count;
 
-            var boneIndex = 0;
-            if (!boneIndexByName.TryGetValue(item.VBone, out boneIndex))
+            var slot = 0;
+            if (bonePalette.Length > 0)
             {
-                boneIndex = 0;
-                unmapped.Add(item.VBone);
-            }
+                if (!boneIndexByName.TryGetValue(item.VBone, out var boneIndex))
+                {
+                    boneIndex = 0;
+                    unmapped.Add(item.VBone);
+                }
 
-            // Skin indices refer to the geometry's palette, not to the skeleton.
-            var slot = Array.IndexOf(bonePalette, (ushort)boneIndex);
-            if (slot < 0)
-            {
-                slot = 0;
-                unmapped.Add(item.VBone);
+                // Skin indices refer to the geometry's palette, not to the skeleton.
+                slot = Array.IndexOf(bonePalette, (ushort)boneIndex);
+                if (slot < 0)
+                {
+                    slot = 0;
+                    unmapped.Add(item.VBone);
+                }
             }
 
             // IR meshes of one source geometry share its full vertex array and each use a
@@ -532,7 +807,7 @@ public sealed class SaToLegacyWriter
 
             foreach (var i in kept)
             {
-                positions.Add(Vector3.Transform(mesh.Positions[i], item.World) + liftVector);
+                positions.Add(fit.Apply(Vector3.Transform(mesh.Positions[i], item.World)));
 
                 var normal = mesh.Normals is { } n && i < n.Count
                     ? Vector3.TransformNormal(n[i], item.World)
@@ -733,66 +1008,48 @@ public sealed class SaToLegacyWriter
     // ---- shaders ----
 
     /// <summary>
-    /// Replaces the shader list with one ShaderFX per distinct IR shader role
-    /// (from MaterialMap). Each shader gets the stock parameter layout from
-    /// the template's shader of the same role when available; otherwise the
-    /// first texture parameter set is kept and the diffuse texture swapped.
+    /// Replaces the shader list with one ShaderFX per distinct IR shader role (and, for the
+    /// roles that carry the SA texture, per diffuse texture). Each shader is cloned from the
+    /// template's shader of the same role so the stock parameter layout is preserved.
     /// </summary>
     private static int ReplaceShaders(Vehicle vehicle, FragDrawable drawable, FragType fragment, Report report)
     {
-        var shaderMap = vehicle.Extras.TryGetValue("v.shaderMap", out var mapObj) && mapObj is Dictionary<string, string> map
-            ? map
-            : [];
-
-        // One shader per distinct (role, diffuse texture): the texture lives in the shader
-        // parameters, so materials sharing a role but not a texture need separate shaders.
         var shadersByKey = new Dictionary<string, (string Role, string? Diffuse)>(StringComparer.OrdinalIgnoreCase);
-        foreach (var material in vehicle.Materials)
+        for (var i = 0; i < vehicle.Materials.Count; i++)
         {
-            if (!shaderMap.TryGetValue(material.Name, out var shader))
+            if (ShaderRoleOf(vehicle, i) is { } shader)
             {
-                continue;
+                shadersByKey.TryAdd(ShaderKey(shader, vehicle.Materials[i]), (shader, vehicle.Materials[i].Textures.Diffuse));
             }
-
-            shadersByKey.TryAdd(ShaderKey(shader, material), (shader, material.Textures.Diffuse));
         }
 
         var existing = drawable.ShaderGroup?.Shaders?.data_items ?? [];
-        var existingByName = existing
-            .Where(s => s is not null)
-            .GroupBy(s => YftReader.ResolveShaderName(s!.Name), StringComparer.OrdinalIgnoreCase)
-            .ToDictionary(g => g.Key, g => g.First()!, StringComparer.OrdinalIgnoreCase);
         var newShaders = new List<ShaderFX>();
         var shaderIndexByName = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase); // shader key -> index in the new set
 
         foreach (var (key, (shaderName, diffuse)) in shadersByKey)
         {
-            // Find a template shader of the same name or family; clone it so the parameter
-            // layout (all the CBuffer defaults the game expects) is preserved.
-            var template = FindByShaderName(existingByName, shaderName);
-
+            var template = FindTemplateShader(existing, shaderName);
             if (template is not null)
             {
                 shaderIndexByName[key] = newShaders.Count;
-                newShaders.Add(CloneShaderWithTexture(template, diffuse, report));
+                newShaders.Add(CloneShaderWithTexture(template, UsesSaDiffuse(shaderName) ? diffuse : null, report));
+                continue;
             }
-            else
+
+            // No template shader of this role: reuse the first template shader's parameters but
+            // stamp the new name; the parameter set may not match, so report it.
+            var fallback = existing.FirstOrDefault();
+            if (fallback is not null)
             {
-                // No template shader of this role: reuse the first template shader's
-                // parameters but stamp the new name — the game's shader cache is keyed
-                // by name, and unknown-parameter mismatches are risky, so report it.
-                var fallback = existing.FirstOrDefault();
-                if (fallback is not null)
-                {
-                    var clone = CloneShaderWithTexture(fallback, diffuse, report);
-                    clone.Name = new MetaHash(JenkHash.GenHash(shaderName));
-                    clone.FileName = new MetaHash(JenkHash.GenHash(shaderName + ".sps"));
-                    shaderIndexByName[key] = newShaders.Count;
-                    newShaders.Add(clone);
-                    report.Warn("VF-SAW-305",
-                        $"Shader '{shaderName}' has no template match; cloned '{YftReader.ResolveShaderName(fallback.Name)}' parameters. " +
-                        "The parameter set may not match the shader.", shaderName);
-                }
+                var clone = CloneShaderWithTexture(fallback, UsesSaDiffuse(shaderName) ? diffuse : null, report);
+                clone.Name = new MetaHash(JenkHash.GenHash(shaderName));
+                clone.FileName = new MetaHash(JenkHash.GenHash(shaderName + ".sps"));
+                shaderIndexByName[key] = newShaders.Count;
+                newShaders.Add(clone);
+                report.Warn("VF-SAW-305",
+                    $"Shader '{shaderName}' has no template match; cloned '{YftReader.ResolveShaderName(fallback.Name)}' parameters. " +
+                    "The parameter set may not match what the game expects.", shaderName);
             }
         }
 
@@ -807,61 +1064,87 @@ public sealed class SaToLegacyWriter
         group.Shaders.data_items = newShaders.ToArray();
         group.ShadersCount1 = (ushort)newShaders.Count;
 
-        // Assign shader ids to every rebuilt geometry (all LODs) from the shader name
-        // recorded for it in ReplaceGeometry; anything unmapped uses the first shader.
+        // Assign shader ids to every rebuilt geometry (all LODs of the body and the wheel
+        // drawable) from the shader key recorded for it in ReplaceGeometry; anything
+        // unmapped uses the first shader.
         var geometryShader = vehicle.Extras.TryGetValue("v.geometryShader", out var gsObj)
             && gsObj is Dictionary<DrawableGeometry, string> gs ? gs : null;
-        foreach (var models in LodModelSets(drawable))
+        var wheelDrawable = vehicle.Extras.TryGetValue("v.wheelDrawable", out var wdObj) ? wdObj as FragDrawable : null;
+        foreach (var target in new[] { drawable, wheelDrawable })
         {
-            foreach (var model in models ?? [])
+            if (target is null)
             {
-                if (model?.Geometries is null)
-                {
-                    continue;
-                }
+                continue;
+            }
 
-                foreach (var geometry in model.Geometries)
+            foreach (var models in LodModelSets(target))
+            {
+                foreach (var model in models ?? [])
                 {
-                    geometry.ShaderID = geometryShader is not null
-                        && geometryShader.TryGetValue(geometry, out var shaderName)
-                        && shaderIndexByName.TryGetValue(shaderName, out var shaderIndex)
-                        ? (ushort)shaderIndex
-                        : (ushort)0;
-                }
+                    if (model?.Geometries is null)
+                    {
+                        continue;
+                    }
 
-                model.ShaderMapping = model.Geometries.Select(g => g.ShaderID).ToArray();
+                    foreach (var geometry in model.Geometries)
+                    {
+                        geometry.ShaderID = geometryShader is not null
+                            && geometryShader.TryGetValue(geometry, out var shaderKey)
+                            && shaderIndexByName.TryGetValue(shaderKey, out var shaderIndex)
+                            ? (ushort)shaderIndex
+                            : (ushort)0;
+                    }
+
+                    model.ShaderMapping = model.Geometries.Select(g => g.ShaderID).ToArray();
+                }
             }
         }
 
-        // The physics children (wheels, hubs, glass shards) keep their template
-        // geometry with ids from the OLD shader set. Two-step fix:
-        //   1. append every old shader the children still reference to the new list;
-        //   2. remap the children's geometry ids to the appended copies.
-        // Without this, AssignGeometryShaders resolves the old id to null and the
-        // renderer NREs (CodeWalker crash, game crash — verified M5).
-        var children = FragmentChildren(fragment).ToList();
+        // The physics children (hubs, glass shards, ...) carry template geometry whose
+        // shader ids index the OLD shader set. They are emptied the way stock vehicles
+        // do it: the whole DrawableModels block is dropped (an empty-but-present LOD list
+        // writes a block the reader chokes on, and a model with zero geometries breaks the
+        // writer). The wheel drawable is the exception: it holds the SA wheel (ReplaceWheels).
+        var children = FragmentChildren(fragment).Where(c => !ReferenceEquals(c, wheelDrawable)).ToList();
         foreach (var child in children)
         {
-            // The children's geometry is template bodywork (sultan wheels, hubs) that
-            // duplicates the SA meshes placed in the main drawable. Stock empty
-            // children carry no DrawableModels block at all, so the whole block is
-            // dropped (empty-but-present LOD lists write a block the reader chokes on,
-            // and a model with zero geometries breaks the writer).
             child.DrawableModels = null;
             child.AllModels = [];
             child.BuildRenderMasks();
         }
 
-        // The shader list stays: re-assign the array on the group (counts included).
-        group.Shaders.data_items = newShaders.ToArray();
-        group.ShadersCount1 = (ushort)newShaders.Count;
-
+        wheelDrawable?.BuildRenderMasks();
         drawable.BuildRenderMasks();
         report.Info("VF-SAW-314", $"Shader set replaced: {newShaders.Count} shaders ({string.Join(", ", newShaders.Select(s => YftReader.ResolveShaderName(s.Name)))}); {children.Count} template child drawables emptied.");
         return newShaders.Count;
     }
 
+    /// <summary>
+    /// The template shader to clone for a role. Among several of the same name, prefer the one
+    /// whose diffuse is a stock shared-texture (vehicle_generic_*): it resolves in the game
+    /// without the template vehicle's own .ytd (the sultan's "sultan_lights_glass" is not in
+    /// ours, so a glass or light cloned from it renders black/blank).
+    /// </summary>
+    private static ShaderFX? FindTemplateShader(ShaderFX[] existing, string shaderName)
+    {
+        var candidates = existing.Where(s => s is not null).ToList();
+        var family = shaderName.TrimEnd('0', '1', '2', '3', '4', '5', '6', '7', '8', '9');
+        var matches = candidates
+            .Where(s => YftReader.ResolveShaderName(s.Name).Equals(shaderName, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        if (matches.Count == 0)
+        {
+            matches = candidates
+                .Where(s => YftReader.ResolveShaderName(s.Name).StartsWith(family, StringComparison.OrdinalIgnoreCase))
+                .ToList();
+        }
 
+        return matches.FirstOrDefault(s => DiffuseTextureName(s)?.StartsWith("vehicle_generic", StringComparison.OrdinalIgnoreCase) == true)
+            ?? matches.FirstOrDefault();
+    }
+
+    private static string? DiffuseTextureName(ShaderFX shader) =>
+        shader.ParametersList?.Parameters?.Select(p => p.Data as TextureBase).FirstOrDefault(t => t is not null)?.Name;
     /// <summary>The fragment's physics child drawables (wheels, hubs, glass shards).</summary>
     private static IEnumerable<FragDrawable> FragmentChildren(FragType fragment)
     {
@@ -927,7 +1210,8 @@ public sealed class SaToLegacyWriter
         var templateParams = template.ParametersList?.Parameters ?? [];
         var templateHashes = template.ParametersList?.Hashes ?? [];
         var parameters = new ShaderParameter[templateParams.Length];
-        var hashes = new MetaName[templateHashes.Length];
+        var hashes = (MetaName[])templateHashes.Clone();
+        var swapped = false;
         for (var i = 0; i < templateParams.Length; i++)
         {
             var p = templateParams[i];
@@ -940,36 +1224,22 @@ public sealed class SaToLegacyWriter
                 Data = p.Data,
             };
 
-            // Texture parameters: swap the diffuse sampler's TextureBase to the new name.
+            // Texture parameters: the first one is the diffuse sampler on every vehicle shader we
+            // clone (mesh, interior, lights, glass); swap it to the SA texture name.
             if (p.DataType == 0 && p.Data is TextureBase tex)
             {
-                var name = ShaderParamNameLookup.Resolve((uint)(hashes.Length > i ? hashes[i] : default));
-                if (diffuseTexture is { Length: > 0 } && name.Contains("diffuse", StringComparison.OrdinalIgnoreCase))
+                var swap = !swapped && diffuseTexture is { Length: > 0 };
+                swapped = true;
+                copy.Data = new TextureBase
                 {
-                    copy.Data = new TextureBase
-                    {
-                        Name = diffuseTexture,
-                        NameHash = JenkHash.GenHash(diffuseTexture),
-                        UsageData = tex.UsageData,
-                        ExtraFlags = tex.ExtraFlags,
-                    };
-                }
-                else
-                {
-                    copy.Data = new TextureBase
-                    {
-                        Name = tex.Name,
-                        NameHash = tex.NameHash,
-                        UsageData = tex.UsageData,
-                        ExtraFlags = tex.ExtraFlags,
-                    };
-                }
+                    Name = swap ? diffuseTexture! : tex.Name,
+                    NameHash = swap ? JenkHash.GenHash(diffuseTexture!) : tex.NameHash,
+                    UsageData = tex.UsageData,
+                    ExtraFlags = tex.ExtraFlags,
+                };
             }
-
             parameters[i] = copy;
         }
-
-        Array.Copy(templateHashes, hashes, templateHashes.Length);
 
         clone.ParametersList = new ShaderParametersBlock
         {
@@ -983,7 +1253,7 @@ public sealed class SaToLegacyWriter
 
     // ---- bounds ----
 
-    private static void UpdateBounds(FragDrawable drawable, Report report)
+    private static void UpdateBounds(FragDrawable drawable, Report report, string what = "Drawable")
     {
         var min = new SharpDX.Vector3(float.MaxValue);
         var max = new SharpDX.Vector3(float.MinValue);
@@ -1008,7 +1278,7 @@ public sealed class SaToLegacyWriter
             drawable.BoundingCenter = (min + max) / 2f;
             drawable.BoundingSphereRadius = SharpDX.Vector3.Distance(min, max) / 2f;
             report.Info("VF-SAW-315",
-                $"Drawable bounds: ({min.X:F2}..{max.X:F2}, {min.Y:F2}..{max.Y:F2}, {min.Z:F2}..{max.Z:F2}).");
+                $"{what} bounds: ({min.X:F2}..{max.X:F2}, {min.Y:F2}..{max.Y:F2}, {min.Z:F2}..{max.Z:F2}).");
         }
     }
 

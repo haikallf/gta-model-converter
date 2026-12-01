@@ -103,8 +103,9 @@ public class SaToLegacyWriterTests
             // More than the chassis alone: doors, bumpers, wheels... are merged in.
             Assert.True(summary.Lods[0].Triangles > 1500, $"only {summary.Lods[0].Triangles} triangles in the High LOD");
 
-            // The model stands on the ground plane.
-            Assert.InRange(summary.BoundsMinZ, -0.05f, 0.05f);
+            // The model is fitted to the template's frame (origin near axle height, body
+            // bottom a little below it), not lifted onto z=0, and scaled to V proportions.
+            Assert.InRange(summary.BoundsMinZ, -0.6f, -0.1f);
         }
         finally
         {
@@ -137,6 +138,9 @@ public class SaToLegacyWriterTests
             Assert.True(summary.ChildGeometryCount == 0
                 || summary.ChildMaxShaderId < summary.ShaderCount,
                 $"child geometry {summary.ChildGeometryCount} with max shader id {summary.ChildMaxShaderId} >= shader count {summary.ShaderCount}");
+
+            // The one wheel drawable (wheel_lf) carries the SA wheel, so all four wheels render.
+            Assert.True(summary.ChildGeometryCount > 0, "the wheel drawable has no geometry");
         }
         finally
         {

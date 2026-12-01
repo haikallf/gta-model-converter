@@ -68,13 +68,14 @@ public sealed class RigBuildStep : ITransformStep
             }
         }
 
-        // Wheel positions from the SA wheel dummies — the writer uses them to place the
-        // template's wheel bones.
+        // Wheel positions from the four SA wheel dummies — the writer uses them to place
+        // the template's wheel bones. The generic "wheel" frame is the single shared wheel
+        // mesh (parented to one dummy): it is not a wheel position.
         var wheels = new Dictionary<string, Vector3>(StringComparer.OrdinalIgnoreCase);
         foreach (var bone in vehicle.Skeleton)
         {
             if (_table.TryGetMapping(bone.Name, out var m) && m.Tag is SemanticTag.WheelFrontLeft or
-                SemanticTag.WheelFrontRight or SemanticTag.WheelRearLeft or SemanticTag.WheelRearRight or SemanticTag.Wheel)
+                SemanticTag.WheelFrontRight or SemanticTag.WheelRearLeft or SemanticTag.WheelRearRight)
             {
                 if (world.TryGetValue(bone.Name, out var t))
                 {

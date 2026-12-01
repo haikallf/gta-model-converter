@@ -118,6 +118,20 @@ public class TransformStepTests
     }
 
     [Fact]
+    public void MaterialMap_ResolvesDuplicateMaterialNamesByIndex()
+    {
+        var (vehicle, report) = BuildSyntheticCar();
+        vehicle.Materials.Add(new Material { Name = "material:dup", Role = MaterialRole.PaintPrimary, Textures = { Diffuse = "vehiclegrunge256" } });
+        vehicle.Materials.Add(new Material { Name = "material:dup", Role = MaterialRole.PaintSecondary, Textures = { Diffuse = "vehiclegrunge256" } });
+
+        new MaterialMapStep().Apply(vehicle, Context(), report);
+
+        var byIndex = (string[])vehicle.Extras["v.shaderByIndex"];
+        Assert.Equal("vehicle_paint1", byIndex[^2]);
+        Assert.Equal("vehicle_paint2", byIndex[^1]);
+    }
+
+    [Fact]
     public void MaterialMap_AssignsShaderByRole()
     {
         var (vehicle, report) = BuildSyntheticCar();
