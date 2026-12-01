@@ -66,6 +66,7 @@ public sealed class SaToLegacyConversionService
     [
         new PartClassifyStep(frameMap),
         new RigBuildStep(profile, frameMap),
+        new InteriorTemplateStep(), // M7 task 6: placeholder interior when the SA source has none
         new MaterialMapStep(),
         new GlassSeparationStep(), // M7 task 4: glass separation + report
         new TextureConvertStep(),
