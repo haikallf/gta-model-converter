@@ -58,6 +58,26 @@ public sealed class SaToLegacyConversionService
         var writer = new SaToLegacyWriter(templateYftPath);
         var result = writer.Write(vehicle, outputDirectory, report, outputName);
 
+        // 4. Quality report (M7 task 8): generated vs converted summary + a
+        //    thumbnail (the first paint diffuse scaled to 256x256 PNG).
+        var qualityPath = Path.Combine(outputDirectory, (outputName ?? vehicle.Name) + "-quality.md");
+        try
+        {
+            var summary = VehicleForge.Core.Reporting.QualityReport.Collect(vehicle);
+            File.WriteAllText(qualityPath, QualityReport.WriteMarkdown(summary, report));
+            var thumbnailPath = WriteThumbnail(vehicle, Path.Combine(outputDirectory, (outputName ?? vehicle.Name) + "-thumb.png"));
+            if (thumbnailPath is not null)
+            {
+                report.Info("VF-QRP-303", $"Preview thumbnail written to '{thumbnailPath}'.", thumbnailPath);
+            }
+
+            report.Info("VF-QRP-301", $"Quality report written to '{qualityPath}'.", qualityPath);
+        }
+        catch (Exception ex)
+        {
+            report.Warn("VF-QRP-302", $"The quality report could not be written: {ex.Message}");
+        }
+
         return new Result(result.YftPath, result.YtdPath, result.BoneCount, result.TriangleCount, result.TextureCount, log);
     }
 
@@ -74,6 +94,46 @@ public sealed class SaToLegacyConversionService
         new CollisionBuildStep(profile),
         new ScaleCheckStep(profile),
     ];
+
+    /// <summary>
+    /// A quick thumbnail: the first paint-role diffuse scaled to 256×256 (nearest
+    /// neighbour), PNG-encoded. Null when the vehicle has no usable diffuse.
+    /// </summary>
+    private static string? WriteThumbnail(Vehicle vehicle, string path)
+    {
+        var texture = vehicle.Materials
+            .FirstOrDefault(m => m.Role is MaterialRole.PaintPrimary or MaterialRole.PaintSecondary)
+            ?.Textures.Diffuse is { Length: > 0 } paintName
+            ? vehicle.Textures.FirstOrDefault(t => string.Equals(t.Name, paintName, StringComparison.OrdinalIgnoreCase))
+            : vehicle.Textures.FirstOrDefault(t => !t.IsGenerated);
+
+        if (texture is null)
+        {
+            return null;
+        }
+
+        const int size = 256;
+        var pixels = new byte[size * size * 4];
+        for (var y = 0; y < size; y++)
+        {
+            for (var x = 0; x < size; x++)
+            {
+                var sx = (int)(x * (texture.Width / (float)size));
+                var sy = (int)(y * (texture.Height / (float)size));
+                sx = Math.Clamp(sx, 0, texture.Width - 1);
+                sy = Math.Clamp(sy, 0, texture.Height - 1);
+                var src = (sy * texture.Width + sx) * 4;
+                var dst = (y * size + x) * 4;
+                pixels[dst] = texture.Pixels[src];
+                pixels[dst + 1] = texture.Pixels[src + 1];
+                pixels[dst + 2] = texture.Pixels[src + 2];
+                pixels[dst + 3] = 255;
+            }
+        }
+
+        File.WriteAllBytes(path, VehicleForge.Preview.PngEncoder.EncodeRgba(size, size, pixels));
+        return path;
+    }
 
     private static void AttachTextures(Vehicle vehicle, string dffPath, Report report)
     {
