@@ -12,7 +12,7 @@
       <txdName>{{MODEL}}</txdName>
       <handlingId>{{HANDLING_ID}}</handlingId>
       <gameName>{{GAME_NAME}}</gameName>
-      <vehicleMakeName></vehicleMakeName>
+      <vehicleMakeName>{{GAME_NAME}}</vehicleMakeName>
       <expressionDictName>null</expressionDictName>
       <expressionName>null</expressionName>
       <animConvRoofDictName>null</animConvRoofDictName>

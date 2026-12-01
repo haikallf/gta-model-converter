@@ -18,6 +18,21 @@ public static class MetaValidator
         var clean = true;
         var parsed = new Dictionary<string, XDocument>(StringComparer.OrdinalIgnoreCase);
 
+        // 0. Root elements must match what the game's meta parser expects
+        //    (game-tested against a working pack; wrong roots crash at boot
+        //    with 0x80000003).
+        var expectedRoots = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["vehicles.meta"] = "CVehicleModelInfo__InitDataList",
+            ["handling.meta"] = "CHandlingDataMgr",
+            ["carvariations.meta"] = "CVehicleModelInfoVariation",
+            ["carcols.meta"] = "CVehicleModelInfoVarGlobal",
+            ["vehiclelayouts.meta"] = "CVehicleMetadataMgr",
+            ["contentunlocks.meta"] = "SContentUnlocks",
+            ["dlctext.meta"] = "CExtraTextMetaFile",
+            ["shop_vehicle.meta"] = "ShopVehicleDataArray",
+        };
+
         foreach (var (name, text) in metas)
         {
             // 1. Well-formed XML.
@@ -30,6 +45,16 @@ public static class MetaValidator
                 report.Error("VF-VAL-310", $"{name} is not well-formed XML: {ex.Message}");
                 clean = false;
                 continue;
+            }
+
+            // 1b. Root element check.
+            if (expectedRoots.TryGetValue(name, out var expectedRoot)
+                && parsed[name].Root is { } root && root.Name.LocalName != expectedRoot)
+            {
+                report.Error("VF-VAL-318",
+                    $"{name} root element is '{root.Name.LocalName}'; the game expects '{expectedRoot}' " +
+                    "(a wrong root crashes the game at boot).");
+                clean = false;
             }
 
             // 2. No unsubstituted placeholders.
@@ -76,17 +101,26 @@ public static class MetaValidator
             clean = false;
         }
 
-        // 4. carvariations/carcols reference the same model.
-        foreach (var metaName in new[] { "carvariations.meta", "carcols.meta" })
+        // 4. carvariations references the model; carcols references it through
+        //    its livery names (the kit file has no modelName element).
+        if (parsed.TryGetValue("carvariations.meta", out var variationsDoc))
         {
-            if (parsed.TryGetValue(metaName, out var doc))
+            var models = variationsDoc.Descendants("modelName").Select(e => e.Value).ToList();
+            if (models.Count == 0 || !models.Contains(modelName, StringComparer.OrdinalIgnoreCase))
             {
-                var models = doc.Descendants("modelName").Select(e => e.Value).ToList();
-                if (models.Count == 0 || !models.Contains(modelName, StringComparer.OrdinalIgnoreCase))
-                {
-                    report.Error("VF-VAL-316", $"{metaName} does not reference model '{modelName}'.");
-                    clean = false;
-                }
+                report.Error("VF-VAL-316", $"carvariations.meta does not reference model '{modelName}'.");
+                clean = false;
+            }
+        }
+
+        if (parsed.TryGetValue("carcols.meta", out var carcolsDoc))
+        {
+            var liveries = carcolsDoc.Descendants("liveryNames").Descendants("Item").Select(e => e.Value).ToList();
+            if (liveries.Count == 0 || !liveries.Any(l => l.StartsWith(modelName + "_", StringComparison.OrdinalIgnoreCase)))
+            {
+                report.Error("VF-VAL-319",
+                    $"carcols.meta livery names do not reference model '{modelName}' (expected '{modelName}_LV1' style).");
+                clean = false;
             }
         }
 

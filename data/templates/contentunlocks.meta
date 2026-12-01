@@ -1,5 +1,9 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- VehicleForge authored template: contentunlocks.meta (empty container;
-     the add-on unlocks nothing). -->
-<contentUnlocks>
-</contentUnlocks>
+<!-- VehicleForge authored template: contentunlocks.meta.
+     Root must be SContentUnlocks (CONTENT_UNLOCKING_META_FILE in
+     content.xml); unlocks the vehicle for the shop entry. -->
+<SContentUnlocks>
+  <listOfUnlocks>
+    <Item>CU_{{MODEL}}_VEH</Item>
+  </listOfUnlocks>
+</SContentUnlocks>

@@ -1,5 +1,16 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- VehicleForge authored template: shop_vehicle.meta (empty container; the
-     add-on is not listed in a shop). -->
-<CVehicleShopData>
-</CVehicleShopData>
+<!-- VehicleForge authored template: shop_vehicle.meta.
+     Root must be ShopVehicleDataArray (VEHICLE_SHOP_DLC_FILE in
+     content.xml); registers the vehicle in the shop (cost 0) linked to
+     the contentunlocks entry. -->
+<ShopVehicleDataArray>
+  <Vehicles>
+    <Item>
+      <lockHash>CU_{{MODEL}}_VEH</lockHash>
+      <modelNameHash>{{MODEL}}</modelNameHash>
+      <cost value="0" />
+      <textLabel>{{MODEL}}</textLabel>
+      <vehicleMods></vehicleMods>
+    </Item>
+  </Vehicles>
+</ShopVehicleDataArray>

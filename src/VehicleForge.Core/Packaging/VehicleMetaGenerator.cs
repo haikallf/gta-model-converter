@@ -73,15 +73,19 @@ public sealed class VehicleMetaGenerator
 
         result["vehicles.meta"] = GenerateVehiclesMeta(modelName, layout, seats, report);
         result["handling.meta"] = GenerateHandlingMeta(modelName, saHandling, report);
-        result["carvariations.meta"] = GenerateCarvariationsMeta(modelName, vehicle, report);
-        result["carcols.meta"] = GenerateCarcolsMeta(modelName, report);
+        result["carvariations.meta"] = SubstituteModel(GenerateCarvariationsMeta(modelName, vehicle, report), modelName);
+        result["carcols.meta"] = SubstituteModel(GenerateCarcolsMeta(modelName, report), modelName);
         result["vehiclelayouts.meta"] = LoadTemplate("vehiclelayouts.meta");
         result["dlctext.meta"] = GenerateDlctextMeta(modelName, report);
-        result["contentunlocks.meta"] = LoadTemplate("contentunlocks.meta");
-        result["shop_vehicle.meta"] = LoadTemplate("shop_vehicle.meta");
+        result["contentunlocks.meta"] = SubstituteModel(LoadTemplate("contentunlocks.meta"), modelName);
+        result["shop_vehicle.meta"] = SubstituteModel(LoadTemplate("shop_vehicle.meta"), modelName);
 
         return result;
     }
+
+    /// <summary>Substitutes the model placeholder in a templated meta.</summary>
+    private static string SubstituteModel(string text, string modelName) =>
+        text.Replace("{{MODEL}}", modelName);
 
     private string LoadTemplate(string name)
     {
@@ -124,18 +128,9 @@ public sealed class VehicleMetaGenerator
 
     private string GenerateDlctextMeta(string modelName, Report report)
     {
-        var sb = new StringBuilder();
-        sb.AppendLine("<?xml version=\"1.0\" encoding=\"UTF-8\"?>");
-        sb.AppendLine("<CDataFileMgr__ContentsOfDataFileXml>");
-        sb.AppendLine("  <disabledFiles />");
-        sb.AppendLine("  <includedXmlFiles />");
-        sb.AppendLine("  <includedDataFiles />");
-        sb.AppendLine("  <dataFiles />");
-        sb.AppendLine("  <contentChangeSets />");
-        sb.AppendLine("  <patchFiles />");
-        sb.AppendLine("</CDataFileMgr__ContentsOfDataFileXml>");
+        var t = LoadTemplate("dlctext.meta");
         report.Info("VF-MET-103", $"Generated dlctext.meta for '{modelName}'.");
-        return sb.ToString();
+        return t;
     }
 
     /// <summary>Generates handling.meta from a parsed SA entry (conversion table in 03-format-reference).</summary>
@@ -145,9 +140,8 @@ public sealed class VehicleMetaGenerator
 
         if (sa is null)
         {
-            // No SA entry: the vehicle uses the defaults baked into the template.
-            t = t.Replace("{{MODEL}}", modelName);
-            t = t.Replace("{{ITEM}}", string.Empty);
+            // No SA entry: emit a safe default handling item for the model.
+            t = t.Replace("{{ITEM}}", BuildDefaultHandlingItem(modelName));
             report.Warn("VF-HND-302",
                 $"No SA handling entry for '{modelName}'; handling.meta uses template defaults. " +
                 "Verify handling in-game.");
@@ -229,7 +223,6 @@ public sealed class VehicleMetaGenerator
         sb.AppendLine("      <fSuspensionWidth value=\"0.600000\" />");
         sb.AppendLine("    </Item>");
 
-        t = t.Replace("{{MODEL}}", modelName);
         t = t.Replace("{{ITEM}}", sb.ToString());
         report.Info("VF-HND-100",
             $"Converted SA handling for '{sa.Name}' into handling.meta " +
@@ -237,4 +230,64 @@ public sealed class VehicleMetaGenerator
             "converted: velocity km/h->m/s, accel->drive force; defaulted: engine damage, fuel).");
         return t;
     }
+
+    /// <summary>The default handling item when no SA entry exists (V-safe values).</summary>
+    private static string BuildDefaultHandlingItem(string modelName) =>
+        $$"""
+            <Item type="CHandlingDataMgr">
+              <handlingName>{{modelName}}</handlingName>
+              <fMass value="1400.000000" />
+              <fInitialDragCoeff value="2.000000" />
+              <fPercentSubmerged value="70.000000" />
+              <vecCentreOfMassOffset x="0.000000" y="0.000000" z="-0.200000" />
+              <vecCentreOfMassOverride x="0.000000" y="0.000000" z="0.000000" />
+              <fDriveInertia value="1.000000" />
+              <nInitialDriveGears value="5" />
+              <fInitialDriveForce value="0.200000" />
+              <fDriveMaxFlatVelocity value="55.000000" />
+              <fInitialEngineTorque value="0.200000" />
+              <nNumGears value="5" />
+              <fSteeringLock value="34.000000" />
+              <fBrakeForce value="4.000000" />
+              <fBrakeBiasFront value="0.520000" />
+              <fHandBrakeForce value="4.000000" />
+              <fHandBrakeBiasFront value="0.600000" />
+              <fTractionCurveMax value="1.100000" />
+              <fTractionCurveMin value="1.100000" />
+              <fTractionCurveLateral value="12.500000" />
+              <fLowSpeedTractionCurveMult value="0.750000" />
+              <fCamberStiffness value="0.000000" />
+              <fToeFront value="0.000000" />
+              <fToeRear value="0.000000" />
+              <fDriveBiasFront value="0.500000" />
+              <fSuspensionForce value="2.000000" />
+              <fSuspensionCompDamp value="1.000000" />
+              <fSuspensionReboundDamp value="2.000000" />
+              <fSuspensionHeight value="0.000000" />
+              <fSuspensionUpperLimit value="0.300000" />
+              <fSuspensionLowerLimit value="-0.150000" />
+              <fSuspensionRaise value="0.000000" />
+              <fAntiRollBarForce value="0.800000" />
+              <fAntiRollBarBiasFront value="0.600000" />
+              <fRollStabilityFront value="0.100000" />
+              <fRollStabilityRear value="0.100000" />
+              <fImpactDamageMult value="1.500000" />
+              <fWeaponDamageMult value="0.500000" />
+              <fDeformationDamageMult value="0.800000" />
+              <fEngineDamageMult value="1.500000" />
+              <fPetrolTankVolume value="65.000000" />
+              <fPetrolConsumptionRate value="25.000000" />
+              <fSeatOffsetDistance value="0.150000" />
+              <fMoneyValue value="35000.000000" />
+              <fMonetaryValue value="35000.000000" />
+              <strHandlingFlags>04000000</strHandlingFlags>
+              <strDamageFlags>0</strDamageFlags>
+              <AIHandling>average</AIHandling>
+              <fInitialDriveEfficiency value="0.850000" />
+              <fInitialDriveMaxFlatVel value="55.000000" />
+              <fBreakableTension value="2.000000" />
+              <fSkidmarksFactor value="0.500000" />
+              <fSuspensionWidth value="0.600000" />
+            </Item>
+        """;
 }

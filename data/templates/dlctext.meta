@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- VehicleForge authored template: dlctext.meta.
+     Root must be CExtraTextMetaFile (TEXTFILE_METAFILE in content.xml).
+     hasGlobalTextFile=true makes the game treat the DLC text as global. -->
+<CExtraTextMetaFile>
+  <hasGlobalTextFile value="true" />
+  <hasAdditionalText value="false" />
+  <isTitleUpdate value="false" />
+</CExtraTextMetaFile>

@@ -191,7 +191,8 @@ public class VehicleMetaGeneratorTests
         var metas = new VehicleMetaGenerator(TemplatesDir)
             .Generate(SampleVehicle(), "vf_test_car", SaHandlingSample(), "car-2door", report);
 
-        Assert.True(MetaValidator.Validate(metas, "vf_test_car", report), "the generated meta set must validate");
+        Assert.True(MetaValidator.Validate(metas, "vf_test_car", report),
+            string.Join("\n", report.Entries.Where(e => e.Severity == Severity.Error).Select(e => $"{e.Code}: {e.Message}")));
         Assert.False(report.HasErrors);
     }
 
@@ -227,8 +228,8 @@ public class MetaValidatorTests
     {
         var report = new Report();
         var vehicles =
-            "<root><InitDatas><Item><modelName>{{MODEL}}</modelName>" +
-            "<txdName>x</txdName><handlingId>x</handlingId><layout>LAYOUT_STANDARD</layout></Item></InitDatas></root>";
+            "<CVehicleModelInfo__InitDataList><InitDatas><Item><modelName>{{MODEL}}</modelName>" +
+            "<txdName>x</txdName><handlingId>x</handlingId><layout>LAYOUT_STANDARD</layout></Item></InitDatas></CVehicleModelInfo__InitDataList>";
         var metas = new Dictionary<string, string> { ["vehicles.meta"] = vehicles };
 
         Assert.False(MetaValidator.Validate(metas, "vf_test_car", report));
@@ -240,8 +241,8 @@ public class MetaValidatorTests
     {
         var report = new Report();
         var vehicles =
-            "<root><InitDatas><Item><modelName>other_car</modelName>" +
-            "<txdName>other_car</txdName><handlingId>other_car</handlingId><layout>LAYOUT_STANDARD</layout></Item></InitDatas></root>";
+            "<CVehicleModelInfo__InitDataList><InitDatas><Item><modelName>other_car</modelName>" +
+            "<txdName>other_car</txdName><handlingId>other_car</handlingId><layout>LAYOUT_STANDARD</layout></Item></InitDatas></CVehicleModelInfo__InitDataList>";
         var metas = new Dictionary<string, string> { ["vehicles.meta"] = vehicles };
 
         Assert.False(MetaValidator.Validate(metas, "vf_test_car", report));
@@ -253,11 +254,11 @@ public class MetaValidatorTests
     {
         var report = new Report();
         var vehicles =
-            "<root><InitDatas><Item><modelName>vf_test_car</modelName>" +
-            "<txdName>vf_test_car</txdName><handlingId>vf_test_car</handlingId><layout>LAYOUT_STANDARD</layout></Item></InitDatas></root>";
-        var variations = "<root><Item><modelName>vf_test_car</modelName></Item></root>";
-        var carcols = "<root><Item><modelName>vf_test_car</modelName></Item></root>";
-        var handling = "<root><Item><handlingName>vf_test_car</handlingName></Item></root>";
+            "<CVehicleModelInfo__InitDataList><InitDatas><Item><modelName>vf_test_car</modelName>" +
+            "<txdName>vf_test_car</txdName><handlingId>vf_test_car</handlingId><layout>LAYOUT_STANDARD</layout></Item></InitDatas></CVehicleModelInfo__InitDataList>";
+        var variations = "<CVehicleModelInfoVariation><variationData><Item><modelName>vf_test_car</modelName></Item></variationData></CVehicleModelInfoVariation>";
+        var carcols = "<CVehicleModelInfoVarGlobal><Kits><Item><liveryNames><Item>vf_test_car_LV1</Item></liveryNames></Item></Kits></CVehicleModelInfoVarGlobal>";
+        var handling = "<CHandlingDataMgr><HandlingData><Item><handlingName>vf_test_car</handlingName></Item></HandlingData></CHandlingDataMgr>";
         var metas = new Dictionary<string, string>
         {
             ["vehicles.meta"] = vehicles,
@@ -268,6 +269,17 @@ public class MetaValidatorTests
 
         Assert.True(MetaValidator.Validate(metas, "vf_test_car", report));
         Assert.False(report.HasErrors);
+    }
+
+    [Fact]
+    public void WrongRootElement_IsReported()
+    {
+        var report = new Report();
+        var dlctext = "<CVehicleLayouts></CVehicleLayouts>"; // wrong root (game expects CExtraTextMetaFile)
+        var metas = new Dictionary<string, string> { ["dlctext.meta"] = dlctext };
+
+        Assert.False(MetaValidator.Validate(metas, "vf_test_car", report));
+        Assert.Contains(report.Entries, e => e.Code == "VF-VAL-318");
     }
 }
 
