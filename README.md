@@ -66,11 +66,16 @@ dotnet run --project src\VehicleForge.Cli\VehicleForge.Cli.csproj -- roundtrip <
 # Convert SA -> GTA V Legacy (template-merge: stock V .yft is the skeleton/physics template)
 dotnet run --project src\VehicleForge.Cli\VehicleForge.Cli.csproj -- convert <model.dff> --to legacy --out <dir> [--target sultan] [--profile car-2door|car-4door] [--overrides <file.json>] [--name <name>] [--report <file.json>]
 
+# Convert SA -> GTA V Enhanced directly (M7 chain: SA -> Legacy -> Enhanced in one command)
+dotnet run --project src\VehicleForge.Cli\VehicleForge.Cli.csproj -- convert <model.dff> --to enhanced --out <dir> [--target sultan] [--profile car-2door] [--report <file.json>]
+
 # Convert V Legacy -> V Enhanced (Gen9)
 dotnet run --project src\VehicleForge.Cli\VehicleForge.Cli.csproj -- convert <model.yft> --to enhanced --mode replace --out <dir>
 
-# Pack an Enhanced vehicle as an onigiri add-on
+# Pack an Enhanced vehicle as an onigiri add-on (carcols paint colours opt-in)
 dotnet run --project src\VehicleForge.Cli\VehicleForge.Cli.csproj -- pack <model.yft> --name <pack> --model <model> [--meta <folder>] [--register]
+# ... or the full addon pipeline (SA .dff in, dlc.rpf out):
+dotnet run --project src\VehicleForge.Cli\VehicleForge.Cli.csproj -- convert <model.dff> --mode addon --name <new_model> --out <dir> [--profile car-2door] [--carcols <SA carcols.dat>] [--handling <SA handling.cfg>] [--install]
 ```
 
 Exit codes: 0 success, 1 fatal error, 2 completed with report errors.
