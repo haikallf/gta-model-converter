@@ -29,6 +29,9 @@ public sealed class SaToLegacyWriter
 {
     private readonly string _templateYftPath;
 
+    /// <summary>M7: write the SA _dam geometry into the fragment's damage slots (default off).</summary>
+    public bool WriteDamage { get; init; }
+
     public SaToLegacyWriter(string templateYftPath)
     {
         _templateYftPath = templateYftPath;
@@ -77,7 +80,14 @@ public sealed class SaToLegacyWriter
         //    to the template bone each part maps to), and fill the wheel drawable.
         var triangles = ReplaceGeometry(vehicle, drawable, placed, fit, report);
         ReplaceWheels(vehicle, fragment, rig, world, fit, report);
-        var damagedParts = ReplaceDamage(vehicle, fragment, drawable, rig, world, fit, report);
+        var damagedParts = WriteDamage
+            ? ReplaceDamage(vehicle, fragment, drawable, rig, world, fit, report)
+            : 0;
+        if (!WriteDamage)
+        {
+            report.Info("VF-SAW-320",
+                "Damage geometry not written (setting damage=off): the fragment has no native per-part damage slot.");
+        }
 
         // 4. Replace the shader set from the IR materials (MaterialMap shader roles).
         //    The fragment's physics children (wheels, hubs, glass shards) keep their
@@ -1029,12 +1039,28 @@ public sealed class SaToLegacyWriter
                 .Select(m => new PlacedMesh(m, world[part.BoneIndex], vBone))
                 .ToList();
 
+            // The damage geometry lives in a fragment child whose skeleton is the
+            // ROOT's: the skin slots must resolve against the root bone map and
+            // the root bone palette. With an empty map every vertex fell back to
+            // slot 0 (the root bone) and the mesh rendered in the wrong place.
+            var rootBoneIndexByName = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+            if (bones is not null)
+            {
+                for (var i = 0; i < bones.Length; i++)
+                {
+                    if (bones[i].Name is { } n)
+                    {
+                        rootBoneIndexByName.TryAdd(n, i);
+                    }
+                }
+            }
+
             var newGeometries = new List<DrawableGeometry>();
             foreach (var group in placedDamage.GroupBy(p => p.Mesh.MaterialIndex).OrderBy(g => g.Key))
             {
                 foreach (var chunk in ChunkByVertexLimit(group.ToList()))
                 {
-                    var geometry = BuildGeometry(chunk, template, [], fit, target, unmapped, report);
+                    var geometry = BuildGeometry(chunk, template, rootBoneIndexByName, fit, target, unmapped, report);
                     if (geometry is null)
                     {
                         continue;
@@ -1070,7 +1096,7 @@ public sealed class SaToLegacyWriter
             UpdateBounds(filledDrawable, report, "Damaged drawable");
         }
 
-        report.Info("VF-SAW-318",
+        report.Info("VF-SAW-321",
             $"Damage geometry from SA _dam parts: {filled}/{damaged.Count} part(s) filled ({built} triangles); the rest keep the template's damaged meshes.");
         return filled;
     }

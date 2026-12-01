@@ -28,6 +28,13 @@ public sealed class Settings
     /// <summary>M7: generate a placeholder interior when the SA source has none (auto/on/off).</summary>
     public string Interior { get; set; } = "auto";
 
+    /// <summary>
+    /// M7: write the SA _dam geometry into the fragment's damage slots (auto/on/off).
+    /// Default off: the fragment has no native per-part damage slot, so the
+    /// damage drawable renders unconditionally (visible chunk in-game).
+    /// </summary>
+    public string Damage { get; set; } = "off";
+
     public string? Theme { get; set; }
 
     /// <summary>Accent hue preset (11-ui-revamp-plan.md S11): indigo, violet, cyan, teal, amber, rose, mono.</summary>

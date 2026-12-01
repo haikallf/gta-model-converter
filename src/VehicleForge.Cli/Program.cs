@@ -982,8 +982,10 @@ public static class Program
             case "codewalker": settings.CodeWalkerPath = value; break;
             case "input": settings.InputPath = value; break;
             case "output": settings.OutputPath = value; break;
+            case "interior": settings.Interior = value; break; // auto/on/off
+            case "damage": settings.Damage = value; break; // auto/on/off
             default:
-                Console.Error.WriteLine($"error: unknown key '{key}' (sa, legacy, enhanced, codewalker, input, output)");
+                Console.Error.WriteLine($"error: unknown key '{key}' (sa, legacy, enhanced, codewalker, input, output, interior, damage)");
                 Environment.ExitCode = 1;
                 return;
         }

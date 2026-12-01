@@ -45,7 +45,12 @@ public sealed class SaToLegacyConversionService
         // 2. Transform pipeline (task order from the milestone file).
         var profile = VehicleProfile.Load(profileName, report);
         var frameMap = FrameMapTable.Load(overridesPath, report);
-        var context = new TransformContext { Settings = new Settings() };
+
+        // The user's settings drive the feature flags (interior, damage): the
+        // defaults are read from the settings file, so a feature can be turned
+        // off without a code change.
+        var settings = Settings.Load();
+        var context = new TransformContext { Settings = settings };
 
         var log = new List<string>();
         foreach (var step in BuildSteps(profile, frameMap))
@@ -55,7 +60,13 @@ public sealed class SaToLegacyConversionService
         }
 
         // 3. Write the Legacy vehicle.
-        var writer = new SaToLegacyWriter(templateYftPath);
+        var writer = new SaToLegacyWriter(templateYftPath)
+        {
+            // M7: the damage slots are off by default (settings "damage"):
+            // the fragment has no native per-part damage slot, so a filled
+            // damage drawable renders unconditionally (visible chunk in-game).
+            WriteDamage = !string.Equals(settings.Damage, "off", StringComparison.OrdinalIgnoreCase),
+        };
         var result = writer.Write(vehicle, outputDirectory, report, outputName);
 
         // 4. Quality report (M7 task 8): generated vs converted summary + a
