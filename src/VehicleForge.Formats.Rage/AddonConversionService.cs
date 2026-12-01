@@ -1,0 +1,201 @@
+#if RAGE_SUPPORT && RAGE_GEN9
+using VehicleForge.Core.Ir;
+using VehicleForge.Core.Packaging;
+using VehicleForge.Core.Reporting;
+
+namespace VehicleForge.Formats.Rage;
+
+/// <summary>Paths produced by an end-to-end addon conversion.</summary>
+public sealed record AddonConversionResult(
+    string ModelName,
+    string PackName,
+    string DlcRpfPath,
+    string InstallTxtPath,
+    IReadOnlyList<string> Metas,
+    PackResult PackResult);
+
+/// <summary>
+/// End-to-end add-on pipeline (milestone task 5): SA .dff/.txd → V Legacy →
+/// Enhanced → meta generation → onigiri dlc.rpf. The addon is a NEW vehicle
+/// (spawnable by its own name); no stock vehicle is touched.
+/// </summary>
+public sealed class AddonConversionService
+{
+    private readonly SaToLegacyConversionService _saToLegacy = new();
+    private readonly EnhancedConversionService _legacyToEnhanced = new();
+
+    /// <summary>
+    /// Converts <paramref name="dffPath"/> and packs an add-on for the onigiri
+    /// loader. <paramref name="existingNames"/> feeds the name-uniqueness check
+    /// (installed pack names + stock vehicle names).
+    /// </summary>
+    public AddonConversionResult Convert(
+        string dffPath,
+        string outDir,
+        string modelName,
+        string packName,
+        string? profile,
+        string? overridesPath,
+        string? templateYft,
+        string? saHandlingCfg,
+        bool install,
+        Report report,
+        bool verbose = false)
+    {
+        ArgumentNullException.ThrowIfNull(dffPath);
+        ArgumentNullException.ThrowIfNull(outDir);
+        ArgumentNullException.ThrowIfNull(modelName);
+        ArgumentNullException.ThrowIfNull(report);
+
+        // Task 1: name rules before anything is written.
+        var settings = VehicleForge.Core.Settings.Load();
+        var enhanced = settings.EnhancedPath;
+        var existing = CollectExistingNames(enhanced);
+        if (!ModelNameRules.ValidateAndReport(modelName, report, existing))
+        {
+            throw new InvalidDataException(
+                $"The model name '{modelName}' failed validation; nothing was written.");
+        }
+
+        if (!ModelNameRules.ValidateAndReport(packName, report, existing))
+        {
+            throw new InvalidDataException(
+                $"The pack name '{packName}' failed validation; nothing was written.");
+        }
+
+        if (string.IsNullOrWhiteSpace(templateYft))
+        {
+            templateYft = FindDefaultTemplate();
+        }
+
+        // 1. SA -> V Legacy.
+        var legacy = _saToLegacy.Convert(dffPath, outDir, templateYft!, profile, overridesPath, report, modelName, verbose);
+        report.Info("VF-ADN-100", $"SA -> Legacy conversion complete for '{modelName}' (template {templateYft}).", dffPath);
+
+        // 2. Legacy -> Enhanced.
+        var enhancedResult = _legacyToEnhanced.Convert(legacy.YftPath, outDir, report, verbose);
+        if (!enhancedResult.Comparison.IsClean)
+        {
+            throw new InvalidDataException(
+                $"The Legacy -> Enhanced conversion reported {enhancedResult.Comparison.FailCount} structural failures; the pack was not built.");
+        }
+
+        report.Info("VF-ADN-101",
+            $"Legacy -> Enhanced conversion complete: {enhancedResult.Comparison.PassCount} structural checks passed.",
+            enhancedResult.YftPath);
+
+        // 3. Metas: read the SA vehicle, its handling entry, generate from templates.
+        var vehicle = new Vehicle { Name = modelName };
+        var saHandling = saHandlingCfg is { Length: > 0 } && File.Exists(saHandlingCfg)
+            ? SaHandlingParser.Find(saHandlingCfg, Path.GetFileNameWithoutExtension(dffPath), report)
+            : null;
+
+        var generator = new VehicleMetaGenerator();
+        var metas = generator.Generate(vehicle, modelName, saHandling, profile ?? "car-2door", report);
+
+        if (!MetaValidator.Validate(metas, modelName, report))
+        {
+            throw new InvalidDataException("The generated metas failed validation; the pack was not built.");
+        }
+
+        // 4. Pack: Enhanced yft (+ ytd + _hi when present) into the dlc.rpf.
+        var metaBytes = metas.ToDictionary(
+            kv => kv.Key,
+            kv => System.Text.Encoding.UTF8.GetBytes(kv.Value),
+            StringComparer.OrdinalIgnoreCase);
+        var contentXml = System.Text.Encoding.UTF8.GetBytes(AddonTemplate.BuildContentXml(packName, metaBytes.Keys));
+        var setup2Xml = System.Text.Encoding.UTF8.GetBytes(AddonTemplate.BuildSetup2Xml(packName));
+
+        var vehicleFiles = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase)
+        {
+            [modelName + ".yft"] = File.ReadAllBytes(enhancedResult.YftPath),
+        };
+
+        if (enhancedResult.YtdPath is not null && File.Exists(enhancedResult.YtdPath))
+        {
+            vehicleFiles[modelName + ".ytd"] = File.ReadAllBytes(enhancedResult.YtdPath);
+        }
+
+        var packer = new EnhancedAddonPacker(metaBytes, contentXml, setup2Xml);
+        var dlcPath = Path.Combine(outDir, packName, "dlc.rpf");
+        var packResult = packer.Pack(dlcPath, packName, modelName, vehicleFiles, report);
+
+        // 5. INSTALL.txt (task 6) with the exact paths for the configured install.
+        var enhancedPath = enhanced ?? "<GTA V Enhanced install folder>";
+        var installTxt = InstallGuide.Build(packName, modelName, enhancedPath, packResult.Contents);
+        var installTxtPath = Path.Combine(outDir, packName, "INSTALL.txt");
+        Directory.CreateDirectory(Path.GetDirectoryName(installTxtPath)!);
+        File.WriteAllText(installTxtPath, installTxt);
+
+        // 6. Optional registration (D20: packs need dlclist.xml registration).
+        if (install && enhanced is { Length: > 0 })
+        {
+            var list = Path.Combine(enhanced, "onigiri", "common", "data", "dlclist.xml");
+            EnhancedAddonPacker.RegisterInDlcList(list, packName, report);
+        }
+
+        report.Info("VF-ADN-102",
+            $"Add-on '{packName}' built for model '{modelName}': dlc.rpf + metas + INSTALL.txt.",
+            dlcPath);
+
+        return new AddonConversionResult(modelName, packName, dlcPath, installTxtPath, metas.Keys.ToList(), packResult);
+    }
+
+    /// <summary>
+    /// Existing names to stay unique against: installed pack folders under
+    /// onigiri\dlcpacks (when configured). Stock vehicle names are not enumerated
+    /// (no list on disk); the prefix convention 'vf_' keeps clear of them.
+    /// </summary>
+    private static List<string> CollectExistingNames(string? enhancedPath)
+    {
+        var names = new List<string>();
+        if (string.IsNullOrWhiteSpace(enhancedPath))
+        {
+            return names;
+        }
+
+        var packs = Path.Combine(enhancedPath, "onigiri", "dlcpacks");
+        if (Directory.Exists(packs))
+        {
+            names.AddRange(Directory.GetDirectories(packs).Select(d => Path.GetFileName(d)));
+        }
+
+        return names;
+    }
+
+    private static string? FindDefaultTemplate()
+    {
+        var candidates = new[]
+        {
+            Path.Combine("spikes", "out", "sultan.yft"),
+            Path.Combine(Directory.GetCurrentDirectory(), "sultan.yft"),
+        };
+        return candidates.FirstOrDefault(File.Exists);
+    }
+}
+#else
+using VehicleForge.Core.Packaging;
+using VehicleForge.Core.Reporting;
+
+namespace VehicleForge.Formats.Rage;
+
+public sealed record AddonConversionResult(
+    string ModelName,
+    string PackName,
+    string DlcRpfPath,
+    string InstallTxtPath,
+    IReadOnlyList<string> Metas,
+    PackResult PackResult);
+
+public sealed class AddonConversionService
+{
+    public AddonConversionResult Convert(
+        string dffPath, string outDir, string modelName, string packName, string? profile,
+        string? overridesPath, string? templateYft, string? saHandlingCfg, bool install,
+        Report report, bool verbose = false)
+    {
+        report.Error("VF-RAGE-250", "This build has no Gen9-capable CodeWalker reference (addon conversion is unavailable).");
+        throw new NotSupportedException("Add-on conversion requires the local CodeWalker.Core reference with Gen9 support.");
+    }
+}
+#endif

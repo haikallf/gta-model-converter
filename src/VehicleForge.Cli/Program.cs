@@ -11,6 +11,7 @@ using VehicleForge.Formats.Rw.Dff;
 using VehicleForge.Formats.Rw.Col;
 using VehicleForge.Formats.Rw.Txd;
 using VehicleForge.Formats.Rage;
+using VehicleForge.Core.Packaging;
 using VehicleForge.Preview;
 
 namespace VehicleForge.Cli;
@@ -88,12 +89,15 @@ public static class Program
         var convertCommand = new Command("convert", "Convert a vehicle: SA .dff to V Legacy, or Legacy .yft to Enhanced (Gen9)");
         var convertFileArg = new Argument<string>("file", "Path to a Legacy .yft file or an SA .dff file");
         var convertToOption = new Option<string>("--to", "Target format (legacy, enhanced)");
-        var convertModeOption = new Option<string>("--mode", "Output mode (replace)");
+        var convertModeOption = new Option<string>("--mode", "Output mode (replace, addon)");
         var convertTargetOption = new Option<string?>("--target", "Stock vehicle name to replace (replace mode; also the structural template for SA -> Legacy)");
         var convertOutOption = new Option<string>("--out", "Output directory");
         var convertProfileOption = new Option<string?>("--profile", "Vehicle profile (car-2door, car-4door; SA -> Legacy only)");
         var convertOverridesOption = new Option<string?>("--overrides", "Per-model frame overrides JSON (SA -> Legacy only)");
-        var convertNameOption = new Option<string?>("--name", "Output file name (SA -> Legacy only)");
+        var convertNameOption = new Option<string?>("--name", "Output file name (SA -> Legacy only); addon mode: the model name");
+        var convertRpfOption = new Option<bool>("--rpf", "Addon mode: build the dlc.rpf (on by default; off writes a loose pack folder)");
+        var convertHandlingOption = new Option<string?>("--handling", "Addon mode: path to the SA handling.cfg (default: <SA install>\\data\\handling.cfg)");
+        var convertInstallOption = new Option<bool>("--install", "Addon mode: also register the pack in the loader's dlclist.xml (the copy step stays manual)");
         convertCommand.AddArgument(convertFileArg);
         convertCommand.AddOption(convertToOption);
         convertCommand.AddOption(convertModeOption);
@@ -102,6 +106,9 @@ public static class Program
         convertCommand.AddOption(convertProfileOption);
         convertCommand.AddOption(convertOverridesOption);
         convertCommand.AddOption(convertNameOption);
+        convertCommand.AddOption(convertRpfOption);
+        convertCommand.AddOption(convertHandlingOption);
+        convertCommand.AddOption(convertInstallOption);
         convertCommand.AddOption(reportOption);
         convertCommand.AddOption(verboseOption);
         convertCommand.SetHandler(ctx =>
@@ -115,9 +122,12 @@ public static class Program
             var profile = p.GetValueForOption(convertProfileOption);
             var overrides = p.GetValueForOption(convertOverridesOption);
             var name = p.GetValueForOption(convertNameOption);
+            var rpf = p.GetValueForOption(convertRpfOption);
+            var handling = p.GetValueForOption(convertHandlingOption);
+            var install = p.GetValueForOption(convertInstallOption);
             var reportPath = p.GetValueForOption(reportOption);
             var verbose = p.GetValueForOption(verboseOption);
-            ctx.ExitCode = RunConvert(file, to, mode, target, outDir, profile, overrides, name, reportPath, verbose);
+            ctx.ExitCode = RunConvert(file, to, mode, target, outDir, profile, overrides, name, reportPath, verbose, rpf, handling, install);
         });
 
         // pack (build an Enhanced add-on for the onigiri loader)
@@ -510,6 +520,75 @@ public static class Program
         }
     }
 
+    /// <summary>Addon mode: SA .dff -> Enhanced dlc.rpf add-on pack + metas + INSTALL.txt.</summary>
+    private static int RunConvertAddon(
+        string file, string outDir, string? target, string? profile, string? overrides,
+        string? modelName, string? reportPath, bool verbose, bool rpf,
+        string? handlingCfg, bool install, Report report)
+    {
+        if (!file.EndsWith(".dff", StringComparison.OrdinalIgnoreCase))
+        {
+            Console.Error.WriteLine("error: addon mode converts an SA .dff file.");
+            return 1;
+        }
+
+        modelName ??= Path.GetFileNameWithoutExtension(file);
+
+        // The model name must be a NEW name: a converted stock vehicle's own
+        // name (banshee etc.) would collide with the game's vehicle.
+        if (modelName.Equals(Path.GetFileNameWithoutExtension(file), StringComparison.OrdinalIgnoreCase))
+        {
+            Console.Error.WriteLine(
+                $"error: addon mode needs a NEW model name (--name); '{modelName}' is the source name.");
+            return 1;
+        }
+
+        // Pack name: 'vf_' prefix unless the model name already carries it.
+        var packName = modelName.StartsWith("vf_", StringComparison.OrdinalIgnoreCase)
+            ? modelName
+            : "vf_" + modelName;
+
+        // SA handling.cfg: default to the configured SA install.
+        if (handlingCfg is null)
+        {
+            var sa = Settings.Load().SaPath;
+            if (sa is { Length: > 0 })
+            {
+                var candidate = Path.Combine(sa, "data", "handling.cfg");
+                if (File.Exists(candidate))
+                {
+                    handlingCfg = candidate;
+                }
+            }
+        }
+
+        var templateYft = target is { Length: > 0 } ? FindTemplateYft(target) : FindTemplateYft("sultan");
+        if (templateYft is null)
+        {
+            Console.Error.WriteLine("error: the structural template YFT (sultan.yft) was not found; pass --target.");
+            return 1;
+        }
+
+        var service = new AddonConversionService();
+        var result = service.Convert(
+            file, outDir, modelName, packName, profile, overrides, templateYft, handlingCfg,
+            install, report, verbose);
+
+        Console.Out.WriteLine($"model:     {result.ModelName} (spawn by this name)");
+        Console.Out.WriteLine($"pack:      {result.DlcRpfPath}");
+        Console.Out.WriteLine($"install:   {result.InstallTxtPath}");
+        Console.Out.WriteLine("metas:     " + string.Join(", ", result.Metas));
+        Console.Out.WriteLine("next:      copy the pack folder into onigiri\\dlcpacks and register it (see INSTALL.txt)");
+
+        foreach (var entry in report.Entries.Where(e => e.Severity == Core.Reporting.Severity.Warning))
+        {
+            Console.Out.WriteLine($"  warn {entry.Code}: {entry.Message}");
+        }
+
+        WriteReport(reportPath, report);
+        return report.HasErrors ? 2 : 0;
+    }
+
     private static int RunConvertSaToLegacy(
         string file, string outDir, string? target, string? profile, string? overrides,
         string? outputName, string? reportPath, bool verbose, Report report)
@@ -571,7 +650,8 @@ public static class Program
 
     private static int RunConvert(
         string file, string to, string mode, string? target, string outDir, string? profile,
-        string? overrides, string? outputName, string? reportPath, bool verbose)
+        string? overrides, string? outputName, string? reportPath, bool verbose,
+        bool rpf = true, string? handlingCfg = null, bool install = false)
     {
         var report = new Report();
         try
@@ -585,6 +665,14 @@ public static class Program
             {
                 Console.Error.WriteLine("error: --out <dir> is required.");
                 return 1;
+            }
+
+            // Addon mode: a NEW, separately spawnable vehicle (SA .dff in,
+            // Enhanced dlc.rpf pack out; nothing stock is replaced).
+            if (string.Equals(mode, "addon", StringComparison.OrdinalIgnoreCase))
+            {
+                return RunConvertAddon(file, outDir, target, profile, overrides, outputName,
+                    reportPath, verbose, rpf, handlingCfg, install, report);
             }
 
             // SA -> Legacy: a .dff input with --to legacy.
@@ -607,7 +695,7 @@ public static class Program
 
             if (!string.Equals(mode, "replace", StringComparison.OrdinalIgnoreCase))
             {
-                Console.Error.WriteLine($"error: --mode '{mode}' is not supported yet (only 'replace'; addon packing is M6).");
+                Console.Error.WriteLine($"error: --mode '{mode}' is not supported (options: 'replace', 'addon').");
                 return 1;
             }
 

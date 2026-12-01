@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- VehicleForge authored template: minimal carcols.meta for an add-on
+     that defines no custom colours (V's shared palette covers SA-era
+     colours). Kept as an empty container so the game accepts the file. -->
+<CVehicleModelInfoVariation>
+  <variationData>
+    <Item>
+      <modelName>{{MODEL}}</modelName>
+      <colors />
+      <kits />
+      <windowsWithExposedEdges />
+      <plateProbabilities />
+      <lightSettings value="0" />
+      <sirenSettings value="0" />
+    </Item>
+  </variationData>
+</CVehicleModelInfoVariation>

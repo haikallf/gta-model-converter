@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- VehicleForge authored template: vehiclelayouts.meta.
+     An add-on car does not need to redefine any layout; this empty
+     container makes content.xml's VEHICLE_LAYOUTS_FILE entry valid. -->
+<CVehicleLayouts>
+</CVehicleLayouts>

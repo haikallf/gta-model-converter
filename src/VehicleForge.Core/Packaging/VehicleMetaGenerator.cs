@@ -1,0 +1,240 @@
+using System.Text;
+using VehicleForge.Core.Ir;
+using VehicleForge.Core.Packaging;
+using VehicleForge.Core.Reporting;
+
+namespace VehicleForge.Core.Packaging;
+
+/// <summary>
+/// Generates the meta set of an Enhanced vehicle add-on from authored
+/// templates (data\templates\) with the model name substituted: never copied
+/// from game files (LICENSING). Layout selection is per profile: 2-door cars
+/// get LAYOUT_STANDARD and no rear-door entries; 4-door cars get
+/// LAYOUT_STANDARD_4DOOR and seat rows 1/2.
+/// </summary>
+public sealed class VehicleMetaGenerator
+{
+    /// <summary>Layout per profile name (milestone task 2; profile-driven).</summary>
+    private static readonly Dictionary<string, string> ProfileLayouts =
+        new(StringComparer.OrdinalIgnoreCase)
+        {
+            ["car-2door"] = "LAYOUT_STANDARD",
+            ["car-4door"] = "LAYOUT_STANDARD_4DOOR",
+        };
+
+    /// <summary>Seat rows implied by the layout (animation/seat settings).</summary>
+    private static readonly Dictionary<string, int> LayoutSeats = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["LAYOUT_STANDARD"] = 2,
+        ["LAYOUT_STANDARD_4DOOR"] = 4,
+    };
+
+    private readonly string _templateDir;
+
+    public VehicleMetaGenerator(string? templateDir = null)
+    {
+        _templateDir = templateDir ?? FindTemplatesDirectory();
+    }
+
+    /// <summary>The directory the templates were loaded from.</summary>
+    public string TemplateDir => _templateDir;
+
+    private static string FindTemplatesDirectory()
+    {
+        // data\templates lives at the repo root next to the solution; fall back
+        // to a copy next to the exe (published layout).
+        var candidates = new[]
+        {
+            Path.Combine(Directory.GetCurrentDirectory(), "data", "templates"),
+            Path.Combine(AppContext.BaseDirectory, "data", "templates"),
+        };
+        return candidates.FirstOrDefault(Directory.Exists) ?? Path.Combine(Directory.GetCurrentDirectory(), "data", "templates");
+    }
+
+    /// <summary>
+    /// Generates the full meta set for a converted SA vehicle:
+    /// vehicles.meta, handling.meta (from the SA entry), carvariations.meta,
+    /// carcols.meta, vehiclelayouts.meta, dlctext.meta, contentunlocks.meta,
+    /// shop_vehicle.meta. The SA handling entry may be null (defaults only).
+    /// </summary>
+    public Dictionary<string, string> Generate(
+        Vehicle vehicle,
+        string modelName,
+        SaHandlingEntry? saHandling,
+        string profile,
+        Report report)
+    {
+        ArgumentNullException.ThrowIfNull(vehicle);
+
+        var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+
+        var layout = ProfileLayouts.TryGetValue(profile, out var l) ? l : "LAYOUT_STANDARD";
+        var seats = LayoutSeats.TryGetValue(layout, out var s) ? s : 2;
+
+        result["vehicles.meta"] = GenerateVehiclesMeta(modelName, layout, seats, report);
+        result["handling.meta"] = GenerateHandlingMeta(modelName, saHandling, report);
+        result["carvariations.meta"] = GenerateCarvariationsMeta(modelName, vehicle, report);
+        result["carcols.meta"] = GenerateCarcolsMeta(modelName, report);
+        result["vehiclelayouts.meta"] = LoadTemplate("vehiclelayouts.meta");
+        result["dlctext.meta"] = GenerateDlctextMeta(modelName, report);
+        result["contentunlocks.meta"] = LoadTemplate("contentunlocks.meta");
+        result["shop_vehicle.meta"] = LoadTemplate("shop_vehicle.meta");
+
+        return result;
+    }
+
+    private string LoadTemplate(string name)
+    {
+        var path = Path.Combine(_templateDir, name);
+        if (!File.Exists(path))
+        {
+            throw new FileNotFoundException($"Meta template '{name}' not found in '{_templateDir}'.", path);
+        }
+
+        return File.ReadAllText(path);
+    }
+
+    private string GenerateVehiclesMeta(string modelName, string layout, int seats, Report report)
+    {
+        var t = LoadTemplate("vehicles.meta");
+        t = t.Replace("{{MODEL}}", modelName);
+        t = t.Replace("{{LAYOUT}}", layout);
+        t = t.Replace("{{HANDLING_ID}}", modelName);
+        t = t.Replace("{{GAME_NAME}}", char.ToUpperInvariant(modelName[0]) + modelName[1..]);
+        t = t.Replace("{{SEATS}}", seats.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        report.Info("VF-MET-100", $"Generated vehicles.meta for '{modelName}' (layout {layout}, {seats} seats).");
+        return t;
+    }
+
+    private string GenerateCarvariationsMeta(string modelName, Vehicle vehicle, Report report)
+    {
+        var t = LoadTemplate("carvariations.meta");
+        t = t.Replace("{{MODEL}}", modelName);
+        report.Info("VF-MET-101", $"Generated carvariations.meta for '{modelName}'.");
+        return t;
+    }
+
+    private string GenerateCarcolsMeta(string modelName, Report report)
+    {
+        var t = LoadTemplate("carcols.meta");
+        t = t.Replace("{{MODEL}}", modelName);
+        report.Info("VF-MET-102", $"Generated carcols.meta for '{modelName}'.");
+        return t;
+    }
+
+    private string GenerateDlctextMeta(string modelName, Report report)
+    {
+        var sb = new StringBuilder();
+        sb.AppendLine("<?xml version=\"1.0\" encoding=\"UTF-8\"?>");
+        sb.AppendLine("<CDataFileMgr__ContentsOfDataFileXml>");
+        sb.AppendLine("  <disabledFiles />");
+        sb.AppendLine("  <includedXmlFiles />");
+        sb.AppendLine("  <includedDataFiles />");
+        sb.AppendLine("  <dataFiles />");
+        sb.AppendLine("  <contentChangeSets />");
+        sb.AppendLine("  <patchFiles />");
+        sb.AppendLine("</CDataFileMgr__ContentsOfDataFileXml>");
+        report.Info("VF-MET-103", $"Generated dlctext.meta for '{modelName}'.");
+        return sb.ToString();
+    }
+
+    /// <summary>Generates handling.meta from a parsed SA entry (conversion table in 03-format-reference).</summary>
+    private string GenerateHandlingMeta(string modelName, SaHandlingEntry? sa, Report report)
+    {
+        var t = LoadTemplate("handling.meta");
+
+        if (sa is null)
+        {
+            // No SA entry: the vehicle uses the defaults baked into the template.
+            t = t.Replace("{{MODEL}}", modelName);
+            t = t.Replace("{{ITEM}}", string.Empty);
+            report.Warn("VF-HND-302",
+                $"No SA handling entry for '{modelName}'; handling.meta uses template defaults. " +
+                "Verify handling in-game.");
+            return t;
+        }
+
+        static string V(decimal value) =>
+            value.ToString("0.000000", System.Globalization.CultureInfo.InvariantCulture);
+
+        // Conversion table (03-format-reference "SA -> V handling conversion"):
+        // direct      : mass, centre of mass, traction bias, brake bias, steering lock, drag
+        // converted   : velocity km/h -> fInitialDriveVelocityLimit (m/s), acceleration -> fInitialDriveForce,
+        //               suspension force/damping stay SA-scaled (V uses comparable 0..2 range)
+        // defaulted   : anything without a SA source (drive inertia default, engine type ignored,
+        //               percent submerged -> 0.0 float fields kept at V defaults)
+        var sb = new StringBuilder();
+        sb.AppendLine("    <Item type=\"CHandlingDataMgr\">");
+        sb.AppendLine($"      <handlingName>{modelName}</handlingName>");
+        sb.AppendLine($"      <fMass value=\"{V(sa.Mass)}\" />");
+        sb.AppendLine($"      <fInitialDragCoeff value=\"{V(sa.DragMult)}\" />");
+        sb.AppendLine($"      <fPercentSubmerged value=\"{V(sa.PercentSubmerged)}\" />");
+        sb.AppendLine("      <vecCentreOfMassOffset x=\"0.000000\" y=\"0.000000\" " +
+            $"z=\"{V(sa.ComZ)}\" />");
+        sb.AppendLine("      <vecCentreOfMassOverride x=\"0.000000\" y=\"0.000000\" z=\"0.000000\" />");
+        sb.AppendLine("      <fDriveInertia value=\"1.000000\" />");
+        sb.AppendLine($"      <nInitialDriveGears value=\"{sa.NumberOfGears}\" />");
+        sb.AppendLine($"      <fInitialDriveForce value=\"{V(sa.EngineAcceleration / 10m)}\" />");
+        sb.AppendLine($"      <fDriveMaxFlatVelocity value=\"{V(sa.MaxVelocityKmh / 3.6m)}\" />");
+        sb.AppendLine($"      <fInitialEngineTorque value=\"{V(sa.EngineAcceleration / 10m)}\" />");
+        sb.AppendLine($"      <fInitialTractionCurveMax value=\"{V(sa.TractionMultiplier * 1.4m)}\" />");
+        sb.AppendLine("      <fInitialTractionCurveMin value=\"1.100000\" />");
+        sb.AppendLine("      <fInitialTractionCurveLateral value=\"12.500000\" />");
+        sb.AppendLine($"      <fLowSpeedTractionCurveMult value=\"{V(sa.TractionMultiplier)}\" />");
+        sb.AppendLine($"      <fCamberStiffnesss value=\"0.000000\" />");
+        sb.AppendLine("      <fDriveBiasFront value=\"" +
+            V(sa.DriveType.Equals("F", StringComparison.OrdinalIgnoreCase) ? 0.8m :
+              sa.DriveType.Equals("R", StringComparison.OrdinalIgnoreCase) ? 0.2m : 0.5m) + "\" />");
+        sb.AppendLine($"      <nNumGears value=\"{sa.NumberOfGears}\" />");
+        sb.AppendLine($"      <fSteeringLock value=\"{V(sa.SteeringLock)}\" />");
+        sb.AppendLine($"      <fBrakeForce value=\"{V(sa.BrakeDeceleration / 2m)}\" />");
+        sb.AppendLine($"      <fBrakeBiasFront value=\"{V(sa.BrakeBias)}\" />");
+        sb.AppendLine($"      <fHandBrakeForce value=\"{V(sa.BrakeDeceleration / 2m)}\" />");
+        sb.AppendLine("      <fHandBrakeBiasFront value=\"0.600000\" />");
+        sb.AppendLine("      <fTractionCurveLength value=\"0.150000\" />");
+        sb.AppendLine($"      <fLowSpeedTractionCurveMult2 value=\"{V(sa.TractionMultiplier)}\" />");
+        sb.AppendLine($"      <fTractionBiasFront value=\"{V(sa.TractionBias)}\" />");
+        sb.AppendLine($"      <fCamberStiffness value=\"0.000000\" />");
+        sb.AppendLine($"      <fToeFront value=\"0.000000\" />");
+        sb.AppendLine($"      <fToeRear value=\"0.000000\" />");
+        sb.AppendLine("      <fSuspensionForce value=\"" + V(sa.SuspensionForceLevel / 10m) + "\" />");
+        sb.AppendLine("      <fSuspensionCompDamp value=\"" + V(sa.SuspensionDamping) + "\" />");
+        sb.AppendLine("      <fSuspensionReboundDamp value=\"" + V(sa.SuspensionDamping * 2m) + "\" />");
+        sb.AppendLine($"      <fSuspensionHeight value=\"0.000000\" />");
+        sb.AppendLine($"      <fSuspensionUpperLimit value=\"{V(sa.SuspensionUpperLimit)}\" />");
+        sb.AppendLine($"      <fSuspensionLowerLimit value=\"{V(sa.SuspensionLowerLimit)}\" />");
+        sb.AppendLine($"      <fSuspensionRaise value=\"0.000000\" />");
+        sb.AppendLine("      <fSuspensionSmallerContactScales x=\"0.000000\" y=\"0.000000\" z=\"0.000000\" />");
+        sb.AppendLine($"      <fAntiRollBarForce value=\"0.800000\" />");
+        sb.AppendLine("      <fAntiRollBarBiasFront value=\"0.600000\" />");
+        sb.AppendLine("      <fRollStabilityFront value=\"0.100000\" />");
+        sb.AppendLine("      <fRollStabilityRear value=\"0.100000\" />");
+        sb.AppendLine($"      <fImpactDamageMult value=\"{V(sa.CollisionDamageMult)}\" />");
+        sb.AppendLine("      <fWeaponDamageMult value=\"0.500000\" />");
+        sb.AppendLine($"      <fDeformationDamageMult value=\"{V(sa.CollisionDamageMult)}\" />");
+        sb.AppendLine("      <fEngineDamageMult value=\"1.500000\" />");
+        sb.AppendLine("      <fPetrolTankVolume value=\"65.000000\" />");
+        sb.AppendLine("      <fPetrolConsumptionRate value=\"25.000000\" />");
+        sb.AppendLine("      <fSeatOffsetDistance value=\"" + V(sa.SeatOffset) + "\" />");
+        sb.AppendLine("      <fMoneyValue value=\"" + V(sa.MonetaryValue) + "\" />");
+        sb.AppendLine("      <fMonetaryValue value=\"" + V(sa.MonetaryValue) + "\" />");
+        sb.AppendLine("      <strHandlingFlags>04000000</strHandlingFlags>");
+        sb.AppendLine("      <strDamageFlags>0</strDamageFlags>");
+        sb.AppendLine($"      <AIHandling>average</AIHandling>");
+        sb.AppendLine("      <fInitialDriveEfficiency value=\"0.850000\" />");
+        sb.AppendLine("      <fInitialDriveMaxFlatVel value=\"" + V(sa.MaxVelocityKmh / 3.6m) + "\" />");
+        sb.AppendLine("      <fDriveMaxFlatVelocity2 value=\"" + V(sa.MaxVelocityKmh / 3.6m) + "\" />");
+        sb.AppendLine("      <fBreakableTension value=\"2.000000\" />");
+        sb.AppendLine("      <fSkidmarksFactor value=\"0.500000\" />");
+        sb.AppendLine("      <fSuspensionWidth value=\"0.600000\" />");
+        sb.AppendLine("    </Item>");
+
+        t = t.Replace("{{MODEL}}", modelName);
+        t = t.Replace("{{ITEM}}", sb.ToString());
+        report.Info("VF-HND-100",
+            $"Converted SA handling for '{sa.Name}' into handling.meta " +
+            "(direct: mass/drag/CoM/traction/brake/steer; " +
+            "converted: velocity km/h->m/s, accel->drive force; defaulted: engine damage, fuel).");
+        return t;
+    }
+}

@@ -1,0 +1,66 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- VehicleForge authored template: handling.meta skeleton.
+     The ITEM placeholder in the body is replaced by a generated <Item> from
+     the SA handling.cfg entry (see VehicleMetaGenerator for the conversion
+     table); when no SA entry exists, the default item below is used. -->
+<CHandlingDataMgr>
+  <HandlingData>
+{{ITEM}}
+    <Item type="CHandlingDataMgr">
+      <handlingName>{{MODEL}}</handlingName>
+      <fMass value="1400.000000" />
+      <fInitialDragCoeff value="2.000000" />
+      <fPercentSubmerged value="70.000000" />
+      <vecCentreOfMassOffset x="0.000000" y="0.000000" z="-0.200000" />
+      <vecCentreOfMassOverride x="0.000000" y="0.000000" z="0.000000" />
+      <fDriveInertia value="1.000000" />
+      <nInitialDriveGears value="5" />
+      <fInitialDriveForce value="0.200000" />
+      <fDriveMaxFlatVelocity value="55.000000" />
+      <fInitialEngineTorque value="0.200000" />
+      <nNumGears value="5" />
+      <fSteeringLock value="34.000000" />
+      <fBrakeForce value="4.000000" />
+      <fBrakeBiasFront value="0.520000" />
+      <fHandBrakeForce value="4.000000" />
+      <fHandBrakeBiasFront value="0.600000" />
+      <fTractionCurveMax value="1.100000" />
+      <fTractionCurveMin value="1.100000" />
+      <fTractionCurveLateral value="12.500000" />
+      <fLowSpeedTractionCurveMult value="0.750000" />
+      <fCamberStiffness value="0.000000" />
+      <fToeFront value="0.000000" />
+      <fToeRear value="0.000000" />
+      <fDriveBiasFront value="0.500000" />
+      <fSuspensionForce value="2.000000" />
+      <fSuspensionCompDamp value="1.000000" />
+      <fSuspensionReboundDamp value="2.000000" />
+      <fSuspensionHeight value="0.000000" />
+      <fSuspensionUpperLimit value="0.300000" />
+      <fSuspensionLowerLimit value="-0.150000" />
+      <fSuspensionRaise value="0.000000" />
+      <fAntiRollBarForce value="0.800000" />
+      <fAntiRollBarBiasFront value="0.600000" />
+      <fRollStabilityFront value="0.100000" />
+      <fRollStabilityRear value="0.100000" />
+      <fImpactDamageMult value="1.500000" />
+      <fWeaponDamageMult value="0.500000" />
+      <fDeformationDamageMult value="0.800000" />
+      <fEngineDamageMult value="1.500000" />
+      <fPetrolTankVolume value="65.000000" />
+      <fPetrolConsumptionRate value="25.000000" />
+      <fSeatOffsetDistance value="0.150000" />
+      <fMoneyValue value="35000.000000" />
+      <fMonetaryValue value="35000.000000" />
+      <strHandlingFlags>04000000</strHandlingFlags>
+      <strDamageFlags>0</strDamageFlags>
+      <AIHandling>average</AIHandling>
+      <fInitialDriveEfficiency value="0.850000" />
+      <fInitialDriveMaxFlatVel value="55.000000" />
+      <fDriveMaxFlatVelocity2 value="55.000000" />
+      <fBreakableTension value="2.000000" />
+      <fSkidmarksFactor value="0.500000" />
+      <fSuspensionWidth value="0.600000" />
+    </Item>
+  </HandlingData>
+</CHandlingDataMgr>
