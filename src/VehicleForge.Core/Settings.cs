@@ -25,6 +25,9 @@ public sealed class Settings
     public string Glass { get; set; } = "auto";
 
     /// <summary>UI theme: dark or light. Empty means "follow Windows".</summary>
+    /// <summary>M7: generate a placeholder interior when the SA source has none (auto/on/off).</summary>
+    public string Interior { get; set; } = "auto";
+
     public string? Theme { get; set; }
 
     /// <summary>Accent hue preset (11-ui-revamp-plan.md S11): indigo, violet, cyan, teal, amber, rose, mono.</summary>

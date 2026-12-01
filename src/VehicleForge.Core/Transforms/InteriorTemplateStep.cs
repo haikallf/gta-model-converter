@@ -19,6 +19,15 @@ public sealed class InteriorTemplateStep : ITransformStep
 
     public Vehicle Apply(Vehicle vehicle, TransformContext context, Report report)
     {
+        // Off-switch (settings "interior": auto/on/off) so a bad placement can be
+        // bisected without a rebuild. "auto" keeps the heuristic default.
+        var setting = context.Settings.Interior;
+        if (string.Equals(setting, "off", StringComparison.OrdinalIgnoreCase))
+        {
+            report.Info("VF-INT-304", "Placeholder interior disabled (setting interior=off).");
+            return vehicle;
+        }
+
         // Only when the source has no interior of its own.
         var hasInterior = vehicle.Parts.Any(p => p.SemanticTag is SemanticTag.Interior)
             || vehicle.Materials.Any(m => m.Role == MaterialRole.Interior
@@ -41,7 +50,27 @@ public sealed class InteriorTemplateStep : ITransformStep
 
         var front = positions.GetValueOrDefault("wheel_lf", new Vector3(-0.8f, 0.9f, 0.3f));
         var rear = positions.GetValueOrDefault("wheel_lr", new Vector3(-0.8f, -1.1f, 0.3f));
-        var seatHeight = 0.55f; // profile default; conservative
+
+        // Fit the interior INSIDE the actual body: derive the cabin's height
+        // range from the mesh bounds (the hardcoded guesses poked through the
+        // windscreen on real cars: banshee roof ~0.71, defaults assumed ~0.93).
+        var body = vehicle.Parts
+            .Where(p => p.SemanticTag is SemanticTag.Chassis && p.Meshes.Count > 0)
+            .SelectMany(p => p.Meshes)
+            .SelectMany(m => m.Positions)
+            .ToList();
+        if (body.Count == 0)
+        {
+            report.Warn("VF-INT-302", "No body meshes to place the interior against; the placeholder interior is skipped.", vehicle.Name);
+            return vehicle;
+        }
+
+        var minY = body.Min(p => p.Y);
+        var maxY = body.Max(p => p.Y);
+        var minZ = body.Max(p => p.Z) * 0.45f; // cabin floor: below half the body height
+        var maxZ = body.Max(p => p.Z) * 0.75f; // everything stays under 3/4 of the body height
+        var seatHeight = minZ + 0.1f;
+        var dashTop = Math.Min(maxZ, seatHeight + 0.28f);
 
         // The interior material: a generated plain grey diffuse (no game asset).
         const string interiorTexture = "vf_interior";
@@ -60,21 +89,21 @@ public sealed class InteriorTemplateStep : ITransformStep
 
         // Seats: driver + passenger at the front axle, rear bench (4-door) skipped
         // for simplicity — the front pair is the "Good" tier placeholder.
-        var interiorCenterY = front.Y - 0.35f;
-        AddSeat(vehicle, materialIndex, new Vector3(-0.38f, interiorCenterY, seatHeight), "seat_dside_f", report);
-        AddSeat(vehicle, materialIndex, new Vector3(+0.38f, interiorCenterY, seatHeight), "seat_pside_f", report);
+        var interiorCenterY = Math.Min(front.Y - 0.35f, (minY + maxY) * 0.5f + 0.35f);
+        AddSeat(vehicle, materialIndex, new Vector3(-0.38f, interiorCenterY, seatHeight), "seat_dside_f", maxZ, report);
+        AddSeat(vehicle, materialIndex, new Vector3(+0.38f, interiorCenterY, seatHeight), "seat_pside_f", maxZ, report);
 
-        // Dashboard: a slab ahead of the seats.
+        // Dashboard: a slab ahead of the seats, under the windscreen line.
         var dash = new Part { Name = "vf_dashboard", SemanticTag = SemanticTag.Interior };
         dash.Meshes.Add(BoxMesh(
-            new Vector3(-0.72f, interiorCenterY - 0.28f, 0.42f),
-            new Vector3(+0.72f, interiorCenterY - 0.12f, 0.72f),
+            new Vector3(-0.72f, interiorCenterY - 0.28f, seatHeight - 0.08f),
+            new Vector3(+0.72f, interiorCenterY - 0.12f, dashTop),
             materialIndex, "vf_dashboard"));
         dash.BoneIndex = EnsureInteriorBone(vehicle, "chassis");
         vehicle.AddPart(dash);
 
-        // Steering wheel: a torus-ish ring ahead of the driver seat.
-        var wheelCenter = new Vector3(-0.38f, interiorCenterY - 0.12f, seatHeight + 0.22f);
+        // Steering wheel: a ring ahead of the driver seat.
+        var wheelCenter = new Vector3(-0.38f, interiorCenterY - 0.12f, seatHeight + (dashTop - seatHeight) * 0.6f);
         var steering = new Part { Name = "vf_steeringwheel", SemanticTag = SemanticTag.SteeringWheel };
         steering.Meshes.Add(RingMesh(wheelCenter, 0.17f, materialIndex, "vf_steeringwheel"));
         steering.BoneIndex = EnsureInteriorBone(vehicle, "steeringwheel");
@@ -105,7 +134,7 @@ public sealed class InteriorTemplateStep : ITransformStep
         });
     }
 
-    private static void AddSeat(Vehicle vehicle, int materialIndex, Vector3 baseCenter, string boneName, Report report)
+    private static void AddSeat(Vehicle vehicle, int materialIndex, Vector3 baseCenter, string boneName, float maxZ, Report report)
     {
         var part = new Part
         {
@@ -118,7 +147,7 @@ public sealed class InteriorTemplateStep : ITransformStep
             materialIndex, "vf_seat_cushion"));
         part.Meshes.Add(BoxMesh(
             new Vector3(baseCenter.X - 0.24f, baseCenter.Y - 0.05f, baseCenter.Z + 0.08f),
-            new Vector3(baseCenter.X + 0.24f, baseCenter.Y + 0.12f, baseCenter.Z + 0.38f),
+            new Vector3(baseCenter.X + 0.24f, baseCenter.Y + 0.12f, Math.Min(baseCenter.Z + 0.28f, maxZ)),
             materialIndex, "vf_seat_back"));
         part.BoneIndex = EnsureInteriorBone(vehicle, boneName);
         vehicle.AddPart(part);
