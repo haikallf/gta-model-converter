@@ -36,7 +36,9 @@ public sealed class SaToLegacyConversionService
             throw new FileNotFoundException($"Input file not found: '{dffPath}'");
         }
 
-        // 1. Read the SA vehicle (DFF + sibling TXD + shared vehicle.txd when present).
+        // 1. Read the SA vehicle (DFF + sibling TXD + the shared vehicle.txd and
+        //    wheels.txd when present: stock cars reference vehicletyres128 and the
+        //    generic textures from those dictionaries, not their own .txd).
         var vehicle = new DffReader().Read(dffPath, new ReadOptions { Verbose = verbose }, report);
         AttachTextures(vehicle, dffPath, report);
 
@@ -73,17 +75,26 @@ public sealed class SaToLegacyConversionService
     private static void AttachTextures(Vehicle vehicle, string dffPath, Report report)
     {
         var txdPath = Path.ChangeExtension(dffPath, ".txd");
-        var genericTxd = Path.Combine(Path.GetDirectoryName(dffPath) ?? ".", "vehicle.txd");
+        var dir = Path.GetDirectoryName(dffPath) ?? ".";
         var reader = new TxdReader();
         var loaded = 0;
 
-        foreach (var path in new[] { txdPath, genericTxd })
+        // The vehicle's own dictionary first, then the shared ones stock SA cars
+        // reference by name (models\generic\vehicle.txd and wheels.txd).
+        foreach (var path in new[] { txdPath, Path.Combine(dir, "vehicle.txd"), Path.Combine(dir, "wheels.txd") })
         {
             if (File.Exists(path))
             {
                 var textures = reader.Read(path, report);
                 foreach (var texture in textures)
                 {
+                    // Duplicate names (wheels.txd and vehicle.txd overlap) keep the
+                    // first load, like the game does.
+                    if (vehicle.Textures.Any(t => string.Equals(t.Name, texture.Name, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        continue;
+                    }
+
                     vehicle.AddTexture(texture);
                 }
 

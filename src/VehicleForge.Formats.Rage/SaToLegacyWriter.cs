@@ -294,9 +294,34 @@ public sealed class SaToLegacyWriter
             }
         }
 
+        // Seats and steering: the SA "ped_frontseat" frame is the front-seat anchor
+        // dummy. The driver/passenger seat and steering wheel bones follow it (the
+        // template's positions would seat the driver where the sultan's seat is —
+        // visibly wrong inside a different body).
+        var seatBones = 0;
+        var seatAnchorIndex = -1;
+        for (var i = 0; i < vehicle.Skeleton.Count; i++)
+        {
+            if (vehicle.Skeleton[i].Name.Contains("ped_frontseat", StringComparison.OrdinalIgnoreCase))
+            {
+                seatAnchorIndex = i;
+                break;
+            }
+        }
+
+        if (seatAnchorIndex >= 0)
+        {
+            var seatOrigin = fit.Apply(world[seatAnchorIndex].Translation);
+            seatBones += MoveTo("seat_dside_f", seatOrigin + new Vector3(-0.2f, 0f, 0f)) ? 1 : 0;
+            seatBones += MoveTo("seat_pside_f", seatOrigin + new Vector3(0.2f, 0f, 0f)) ? 1 : 0;
+            seatBones += MoveTo("steeringwheel", seatOrigin + new Vector3(-0.18f, 0.35f, 0.33f)) ? 1 : 0;
+            seatBones += MoveTo("seat_dside_r", seatOrigin + new Vector3(-0.2f, -0.9f, 0f)) ? 1 : 0;
+            seatBones += MoveTo("seat_pside_r", seatOrigin + new Vector3(0.2f, -0.9f, 0f)) ? 1 : 0;
+        }
+
         skeleton.BuildTransformations();
         report.Info("VF-SAW-312",
-            $"Fitted the SA model (scale {fit.Scale:F3}, offset {fit.Offset.X:F2}/{fit.Offset.Y:F2}/{fit.Offset.Z:F2}); moved {wheels} wheel, {hinges} hinge and {lampBones} light bones.");
+            $"Fitted the SA model (scale {fit.Scale:F3}, offset {fit.Offset.X:F2}/{fit.Offset.Y:F2}/{fit.Offset.Z:F2}); moved {wheels} wheel, {hinges} hinge, {lampBones} light and {seatBones} seat bones.");
         if (wheels == 0)
         {
             report.Warn("VF-SAW-303", "No wheel bones matched the SA wheel positions; the template's skeleton is kept as-is.");
@@ -1289,10 +1314,31 @@ public sealed class SaToLegacyWriter
         var textures = new List<CodeWalker.GameFiles.Texture>();
         foreach (var irTexture in vehicle.Textures)
         {
-            // BC1 (DXT1) for opaque textures, BC3 (DXT5) where alpha matters.
-            var hasAlpha = HasAlpha(irTexture.Pixels);
-            var format = hasAlpha ? CodeWalker.GameFiles.TextureFormat.D3DFMT_DXT5 : CodeWalker.GameFiles.TextureFormat.D3DFMT_DXT1;
-            var encoded = hasAlpha ? BcEncoder.EncodeBc3(irTexture.Pixels, irTexture.Width, irTexture.Height) : BcEncoder.EncodeBc1(irTexture.Pixels, irTexture.Width, irTexture.Height);
+            // Small textures (tyre tread, grunge, scratches — fine high-frequency detail
+            // that BC quantization turns into dots) stay uncompressed A8R8G8B8, which is
+            // a valid YTD format and lossless. Larger ones are block-compressed:
+            // BC1 (DXT1) opaque, BC3 (DXT5) where alpha matters.
+            byte[] data;
+            CodeWalker.GameFiles.TextureFormat format;
+            int stride;
+            if (irTexture.Width <= 64 || irTexture.Height <= 64)
+            {
+                data = SwizzleRgbaToBgra(irTexture.Pixels);
+                format = CodeWalker.GameFiles.TextureFormat.D3DFMT_A8R8G8B8;
+                stride = irTexture.Width * 4;
+            }
+            else if (HasAlpha(irTexture.Pixels))
+            {
+                data = BcEncoder.EncodeBc3(irTexture.Pixels, irTexture.Width, irTexture.Height);
+                format = CodeWalker.GameFiles.TextureFormat.D3DFMT_DXT5;
+                stride = Math.Max(1, irTexture.Width / 4) * 16;
+            }
+            else
+            {
+                data = BcEncoder.EncodeBc1(irTexture.Pixels, irTexture.Width, irTexture.Height);
+                format = CodeWalker.GameFiles.TextureFormat.D3DFMT_DXT1;
+                stride = Math.Max(1, irTexture.Width / 4) * 8;
+            }
 
             var cw = new CodeWalker.GameFiles.Texture
             {
@@ -1303,8 +1349,8 @@ public sealed class SaToLegacyWriter
                 Depth = 1,
                 Format = format,
                 Levels = 1,
-                Stride = (ushort)(Math.Max(1, irTexture.Width / 4) * (hasAlpha ? 16 : 8)),
-                Data = new TextureData { FullData = encoded },
+                Stride = (ushort)stride,
+                Data = new TextureData { FullData = data },
             };
             textures.Add(cw);
         }
@@ -1314,6 +1360,20 @@ public sealed class SaToLegacyWriter
 
         var ytd = new YtdFile { TextureDict = dict };
         return ytd.Save();
+    }
+
+    private static byte[] SwizzleRgbaToBgra(byte[] rgba)
+    {
+        var bgra = new byte[rgba.Length];
+        for (var i = 0; i + 3 < rgba.Length; i += 4)
+        {
+            bgra[i] = rgba[i + 2];
+            bgra[i + 1] = rgba[i + 1];
+            bgra[i + 2] = rgba[i];
+            bgra[i + 3] = rgba[i + 3];
+        }
+
+        return bgra;
     }
 
     private static bool HasAlpha(byte[] rgba)

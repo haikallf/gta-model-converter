@@ -66,9 +66,10 @@ public sealed class TxdReader
         var height = BinaryPrimitives.ReadUInt16LittleEndian(raster.AsSpan(0x52, 2));
         var depth = raster[0x54];
         var mips = raster[0x55];
+        var compression = raster[0x57];
         var pixelOffset = 0x58;
 
-        var format = DecodeTexture.RasterFormatOf(rasterFormat, fourCC, depth);
+        var format = DecodeTexture.RasterFormatOf(rasterFormat, fourCC, depth, compression);
         if (format is null)
         {
             report.Error("VF-TXD-103", $"Could not decode raster for texture '{name}' (rasterFormat 0x{rasterFormat:X}, fourCC '{fourCC}', depth {depth}).", path);
@@ -174,7 +175,7 @@ public static class DecodeTexture
     /// - depth 16 → RGB565
     /// - rasterFormat 0x8100 → palettised (8 or 4 bit)
     /// </summary>
-    public static RwRasterFormat? RasterFormatOf(uint rasterFormat, string fourCC, int depth)
+    public static RwRasterFormat? RasterFormatOf(uint rasterFormat, string fourCC, int depth, int compression = 0)
     {
         if (fourCC is "DXT1" or "DXT2" or "DXT3" or "DXT4" or "DXT5")
         {
@@ -188,6 +189,26 @@ public static class DecodeTexture
             };
         }
 
+        // Palettised rasters are flagged in the rasterFormat (0x8100 = palette +
+        // the format bits) and carry depth 8 or 4. The mask must keep the whole
+        // 0x8100 pattern: masking with 0x0F00 would drop the 0x8000 bit.
+        if ((rasterFormat & 0xFF00) == 0x8100)
+        {
+            return depth switch
+            {
+                8 => RwRasterFormat.Palette8,
+                4 => RwRasterFormat.Palette4,
+                _ => null,
+            };
+        }
+
+        // Some SA TXDs signal DXT with compression=1 and an EMPTY fourCC (wheels.txd
+        // does): the compressed data is 64x64 -> 2048 bytes = DXT1.
+        if (compression == 1 && (depth == 16 || depth == 0))
+        {
+            return RwRasterFormat.Dxt1;
+        }
+
         if (depth == 32)
         {
             return RwRasterFormat.Rgba8888;
@@ -195,16 +216,14 @@ public static class DecodeTexture
 
         if (depth == 16)
         {
-            return RwRasterFormat.Rgba565;
-        }
-
-        if ((rasterFormat & 0x0F00) == 0x8100)
-        {
-            return depth switch
+            // The rasterFormat flag bits name the packing (RW raster flags):
+            // 0x1/0x100 = 1555, 0x2/0x200 = 565, 0x4/0x400 = 4444, 0x8 = 8888.
+            return (rasterFormat & 0xF00) switch
             {
-                8 => RwRasterFormat.Palette8,
-                4 => RwRasterFormat.Palette4,
-                _ => null,
+                0x100 => RwRasterFormat.Rgba1555,
+                0x200 => RwRasterFormat.Rgba565,
+                0x400 => RwRasterFormat.Rgba4444,
+                _ => RwRasterFormat.Rgba565, // depth 16 with no packing flag: the common default
             };
         }
 
