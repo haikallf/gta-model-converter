@@ -47,10 +47,14 @@ public sealed class AddonConversionService
         ArgumentNullException.ThrowIfNull(modelName);
         ArgumentNullException.ThrowIfNull(report);
 
-        // Task 1: name rules before anything is written.
+        // Task 1: name rules before anything is written. The pack's own name is
+        // excluded from the "existing" set: rebuilding an installed pack
+        // (overwriting it) is a normal flow, not a collision.
         var settings = VehicleForge.Core.Settings.Load();
         var enhanced = settings.EnhancedPath;
-        var existing = CollectExistingNames(enhanced);
+        var existing = CollectExistingNames(enhanced)
+            .Where(n => !string.Equals(n, packName, StringComparison.OrdinalIgnoreCase))
+            .ToList();
         if (!ModelNameRules.ValidateAndReport(modelName, report, existing))
         {
             throw new InvalidDataException(

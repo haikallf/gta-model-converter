@@ -129,6 +129,12 @@ public sealed class VehicleMetaGenerator
             ? string.Empty
             : $"{stockHandlingId}_COVER_OFFSET_INFO");
 
+        // The audio hash: the stock vehicle's sound set when known (an empty
+        // value leaves the vehicle mute), otherwise the model's own name.
+        t = t.Replace("{{AUDIO_HASH}}", string.IsNullOrWhiteSpace(stockMakeName)
+            ? modelName
+            : stockMakeName);
+
         t = t.Replace("{{SEATS}}", seats.ToString(System.Globalization.CultureInfo.InvariantCulture));
         report.Info("VF-MET-100", $"Generated vehicles.meta for '{modelName}' (layout {layout}, {seats} seats).");
         return t;

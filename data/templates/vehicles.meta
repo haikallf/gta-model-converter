@@ -19,7 +19,7 @@
       <animConvRoofName>null</animConvRoofName>
       <animConvRoofWindowsAffected />
       <ptfxAssetName>null</ptfxAssetName>
-      <audioNameHash />
+      <audioNameHash>{{AUDIO_HASH}}</audioNameHash>
       <layout>{{LAYOUT}}</layout>
       <coverBoundOffsets>{{COVER_OFFSETS}}</coverBoundOffsets>
       <explosionInfo>EXPLOSION_INFO_DEFAULT</explosionInfo>
