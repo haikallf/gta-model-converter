@@ -143,6 +143,63 @@ public static class YftGeometryChecks
 
     public sealed record ChildGeometrySummary(int ChildGeometryCount, int ChildMaxShaderId, int ShaderCount);
 
+    /// <summary>
+    /// The shader names the wheel child (the physics child bound to the wheel_lf bone)
+    /// draws with, one per geometry of its High LOD.
+    /// </summary>
+    /// <remarks>
+    /// The game renders the wheel child through the vehicle_tire shader only: a wheel
+    /// part on any other shader (vehicle_mesh / vehicle_interior2) is not drawn at all
+    /// in-game, which made the rims and hubs invisible (verified M5 against the stock
+    /// sultan and ten reference mod cars, which all use vehicle_tire for the wheel).
+    /// </remarks>
+    public static IReadOnlyList<string> ReadWheelShaderNames(string yftPath, Report report)
+    {
+        var bytes = File.ReadAllBytes(yftPath);
+        var (entry, data, version) = ResourceFile.ReadVersioned(bytes, YftReader.LegacyVersion);
+        var isEnhanced = version == EnhancedConverter.EnhancedYftVersion;
+        var previous = YftReader.ReadGen9Flag();
+        if (isEnhanced)
+        {
+            YftReader.SetGen9Flag(true);
+        }
+
+        YftFile yft;
+        try
+        {
+            yft = new YftFile();
+            yft.Load(data, entry);
+        }
+        finally
+        {
+            YftReader.SetGen9Flag(previous);
+        }
+
+        var fragment = yft.Fragment;
+        var shaders = fragment?.Drawable?.ShaderGroup?.Shaders?.data_items ?? [];
+        var wheelBoneTag = fragment?.Drawable?.Skeleton?.Bones?.Items?
+            .FirstOrDefault(b => string.Equals(b.Name, "wheel_lf", StringComparison.OrdinalIgnoreCase))?.Tag;
+
+        var names = new List<string>();
+        foreach (var child in Children(fragment))
+        {
+            if (wheelBoneTag is not { } tag || child.OwnerFragmentPhys?.BoneTag != tag)
+            {
+                continue;
+            }
+
+            foreach (var geometry in child.DrawableModels?.High?.FirstOrDefault()?.Geometries ?? [])
+            {
+                var shaderId = geometry.ShaderID;
+                names.Add(shaderId < shaders.Length
+                    ? YftReader.ResolveShaderName(shaders[shaderId].Name)
+                    : "<out of range>");
+            }
+        }
+
+        return names;
+    }
+
     /// <summary>Shader id range check over the fragment's physics child drawables.</summary>
     public static ChildGeometrySummary ReadChildGeometrySummary(string yftPath, Report report)
     {

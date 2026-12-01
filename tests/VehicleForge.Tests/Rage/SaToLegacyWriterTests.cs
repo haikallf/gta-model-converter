@@ -186,4 +186,53 @@ public class SaToLegacyWriterTests
             }
         }
     }
+
+    /// <summary>
+    /// The wheel child must draw with the vehicle_tire shader, for every wheel part
+    /// (tyre, rim, hub).
+    /// </summary>
+    /// <remarks>
+    /// The bug: the wheel parts kept their material role (vehicle_mesh /
+    /// vehicle_interior2), and the game does not draw wheel geometry on any shader
+    /// but vehicle_tire — so the rims and hubs were invisible in-game even though
+    /// the geometry, the bounds and the textures were all correct (M5 game test
+    /// 2026-12-01). Verified against the stock sultan and ten reference mod cars:
+    /// all of them use vehicle_tire for every wheel geometry.
+    /// </remarks>
+    [Fact]
+    public void WrittenVehicle_DrawsTheWholeWheel_WithTheTyreShader()
+    {
+        if (!SamplesAvailable)
+        {
+            return;
+        }
+
+        var outDir = Path.Combine(Path.GetTempPath(), "vf-m5-wheelshader-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            var report = new Report();
+            var result = new SaToLegacyConversionService().Convert(BansheeDff, outDir, SultanYft, "car-2door", null, report);
+
+            var wheelShaders = YftGeometryChecks.ReadWheelShaderNames(result.YftPath, report);
+            Assert.NotEmpty(wheelShaders);
+            Assert.All(wheelShaders, name =>
+                Assert.Equal("vehicle_tire", name));
+
+            // The same must hold after the Enhanced conversion: the Gen9 converter
+            // keeps the shader names, so the wheel keeps drawing through vehicle_tire.
+            var enhancedDir = Path.Combine(outDir, "enh");
+            var enhanced = new EnhancedConversionService().Convert(result.YftPath, enhancedDir, report);
+            var enhancedWheelShaders = YftGeometryChecks.ReadWheelShaderNames(enhanced.YftPath, report);
+            Assert.NotEmpty(enhancedWheelShaders);
+            Assert.All(enhancedWheelShaders, name =>
+                Assert.Equal("vehicle_tire", name));
+        }
+        finally
+        {
+            if (Directory.Exists(outDir))
+            {
+                Directory.Delete(outDir, true);
+            }
+        }
+    }
 }

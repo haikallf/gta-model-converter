@@ -1,0 +1,17 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>disable</Nullable>
+    <AssemblyName>spike-wheel-render</AssemblyName>
+    <RootNamespace>GtaAssetConverter.Spikes</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\VehicleForge.Core\VehicleForge.Core.csproj" />
+    <ProjectReference Include="..\..\src\VehicleForge.Formats.Rw\VehicleForge.Formats.Rw.csproj" />
+    <ProjectReference Include="..\..\src\VehicleForge.Preview\VehicleForge.Preview.csproj" />
+  </ItemGroup>
+
+</Project>

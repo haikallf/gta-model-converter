@@ -874,6 +874,7 @@ public sealed class SaToLegacyWriter
         var wheelFit = new Fit(fit.Scale, Vector3.Zero);
         var geometryShader = vehicle.Extras.TryGetValue("v.geometryShader", out var gsObj)
             && gsObj is Dictionary<DrawableGeometry, string> gs ? gs : [];
+        var wheelShaders = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
         var unmapped = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         var built = 0;
@@ -888,7 +889,12 @@ public sealed class SaToLegacyWriter
             var geometries = new List<DrawableGeometry>();
             foreach (var group in placed.GroupBy(p => p.Mesh.MaterialIndex).OrderBy(g => g.Key))
             {
-                var role = ShaderRoleOf(vehicle, group.Key);
+                // The game draws the wheel child with the vehicle_tire shader ONLY:
+                // every stock vehicle and every known mod uses vehicle_tire for every
+                // wheel geometry (tyre, rim, hub). A wheel part on another shader
+                // (vehicle_mesh / vehicle_interior2) is not drawn at all in-game, which
+                // is why the rims and hubs were invisible (verified M5: the stock sultan
+                // and 10 reference mod cars all use vehicle_tire for the whole wheel).
                 foreach (var chunk in ChunkByVertexLimit(group.ToList()))
                 {
                     var geometry = BuildGeometry(chunk, template, [], wheelFit, wheelDrawable, unmapped, report);
@@ -897,11 +903,9 @@ public sealed class SaToLegacyWriter
                         continue;
                     }
 
-                    if (role is not null)
-                    {
-                        geometryShader[geometry] = ShaderKey(role, vehicle.Materials[group.Key]);
-                    }
-
+                    var key = WheelShaderKey(vehicle.Materials[group.Key]);
+                    geometryShader[geometry] = key;
+                    wheelShaders[key] = vehicle.Materials[group.Key].Textures.Diffuse;
                     geometries.Add(geometry);
                 }
             }
@@ -915,12 +919,28 @@ public sealed class SaToLegacyWriter
 
         UpdateBounds(wheelDrawable, report, "Wheel drawable");
         vehicle.Extras["v.geometryShader"] = geometryShader;
+        vehicle.Extras["v.wheelShaders"] = wheelShaders;
         vehicle.Extras["v.wheelDrawable"] = wheelDrawable;
         report.Info("VF-SAW-316", $"Wheel drawable replaced with the SA wheel ({built} triangles over all LODs).");
     }
 
     private static string ShaderKey(string role, Material material) =>
         UsesSaDiffuse(role) ? $"{role}|{material.Textures.Diffuse}" : role;
+
+    /// <summary>
+    /// The shader key of a wheel geometry. The game draws the wheel child with the
+    /// vehicle_tire shader ONLY: every stock vehicle and every known mod uses
+    /// vehicle_tire for every wheel geometry (tyre, rim, hub), and a wheel part on
+    /// another shader (vehicle_mesh / vehicle_interior2) is not drawn at all in-game
+    /// (verified M5 against the stock sultan and ten reference mod cars).
+    /// The role is therefore forced to vehicle_tire, but the SA diffuse of the group
+    /// is kept: the game accepts several vehicle_tire shaders with different
+    /// diffuse textures (the reference mod cars do exactly that), so the tyre keeps
+    /// its SA tread and the rim its SA rim art.
+    /// </summary>
+    private const string WheelShaderRole = "vehicle_tire";
+
+    private static string WheelShaderKey(Material material) => ShaderKey(WheelShaderRole, material);
 
     private static IEnumerable<List<PlacedMesh>> ChunkByVertexLimit(List<PlacedMesh> meshes)
     {
@@ -1237,6 +1257,19 @@ public sealed class SaToLegacyWriter
             if (ShaderRoleOf(vehicle, i) is { } shader)
             {
                 shadersByKey.TryAdd(ShaderKey(shader, vehicle.Materials[i]), (shader, vehicle.Materials[i].Textures.Diffuse));
+            }
+        }
+
+        // The wheel child is always drawn with the vehicle_tire shader, so those
+        // shaders must be in the new set even when no SA material maps to the tyre
+        // role. The wheel's own materials decide the diffuses (recorded by
+        // ReplaceWheels).
+        if (vehicle.Extras.TryGetValue("v.wheelShaders", out var wsObj)
+            && wsObj is Dictionary<string, string?> wheelShaders)
+        {
+            foreach (var (key, diffuse) in wheelShaders)
+            {
+                shadersByKey.TryAdd(key, (WheelShaderRole, diffuse));
             }
         }
 

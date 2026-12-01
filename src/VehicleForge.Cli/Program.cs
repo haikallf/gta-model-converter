@@ -29,12 +29,14 @@ public static class Program
         var inspectFileArg = new Argument<string>("file", "Path to a .dff/.txd file");
         var jsonOption = new Option<bool>("--json", "Output the full IR JSON dump");
         var reportOption = new Option<string?>("--report", "Write the report JSON to this path");
+        var texDirOption = new Option<string?>("--texdir", "Dump every loaded texture as a PNG into this folder");
         inspectCommand.AddArgument(inspectFileArg);
         inspectCommand.AddOption(jsonOption);
         inspectCommand.AddOption(reportOption);
+        inspectCommand.AddOption(texDirOption);
         inspectCommand.AddOption(verboseOption);
-        inspectCommand.SetHandler((file, json, reportPath, verbose) =>
-            RunInspect(file, json, reportPath, verbose), inspectFileArg, jsonOption, reportOption, verboseOption);
+        inspectCommand.SetHandler((file, json, reportPath, texDir, verbose) =>
+            RunInspect(file, json, reportPath, verbose, texDir), inspectFileArg, jsonOption, reportOption, texDirOption, verboseOption);
 
         // preview
         var previewCommand = new Command("preview", "Read a model file and export a .glb preview");
@@ -159,7 +161,7 @@ public static class Program
         return root.Invoke(args);
     }
 
-    private static int RunInspect(string file, bool json, string? reportPath, bool verbose)
+    private static int RunInspect(string file, bool json, string? reportPath, bool verbose, string? texDir = null)
     {
         var report = new Report();
         try
@@ -173,6 +175,20 @@ public static class Program
             else
             {
                 PrintSummary(vehicle);
+            }
+
+            // --texdir: dump every loaded texture as a PNG (debugging aid).
+            if (texDir is not null)
+            {
+                Directory.CreateDirectory(texDir);
+                foreach (var texture in vehicle.Textures)
+                {
+                    var png = Preview.PngEncoder.EncodeRgba(texture.Width, texture.Height, texture.Pixels);
+                    var safeName = string.Concat(texture.Name.Select(c => char.IsLetterOrDigit(c) || c is '_' or '-' ? c : '_'));
+                    var path = Path.Combine(texDir, safeName + ".png");
+                    File.WriteAllBytes(path, png);
+                    Console.Out.WriteLine($"texture: {path}");
+                }
             }
 
             WriteReport(reportPath, report);

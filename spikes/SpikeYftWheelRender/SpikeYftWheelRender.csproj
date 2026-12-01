@@ -1,0 +1,39 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>disable</Nullable>
+    <AssemblyName>spike-yft-wheel-render</AssemblyName>
+    <RootNamespace>GtaAssetConverter.Spikes</RootNamespace>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- The locally built CodeWalker.Core (cloned outside this repo; never committed).
+         Override with: dotnet build -p:CodeWalkerHome="<path>" -->
+    <Reference Include="CodeWalker.Core">
+      <HintPath>$(CodeWalkerHome)\CodeWalker.Core.dll</HintPath>
+    </Reference>
+    <Reference Include="SharpDX.Mathematics">
+      <HintPath>$(CodeWalkerHome)\SharpDX.Mathematics.dll</HintPath>
+    </Reference>
+    <Reference Include="SharpDX">
+      <HintPath>$(CodeWalkerHome)\SharpDX.dll</HintPath>
+    </Reference>
+  </ItemGroup>
+
+  <PropertyGroup Condition="'$(CodeWalkerHome)' == ''">
+    <CodeWalkerHome>E:\GTA Models\Tools\CodeWalker-src\CodeWalker.Core\bin\Release\netstandard2.0</CodeWalkerHome>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- CodeWalker.Core's Gen9 shader read path needs its data file next to the DLL. -->
+    <None Include="$(CodeWalkerHome)\ShadersGen9Conversion.xml" Condition="Exists('$(CodeWalkerHome)\ShadersGen9Conversion.xml')">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+    <None Include="$(CodeWalkerHome)\strings.txt" Condition="Exists('$(CodeWalkerHome)\strings.txt')">
+      <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+    </None>
+  </ItemGroup>
+
+</Project>
