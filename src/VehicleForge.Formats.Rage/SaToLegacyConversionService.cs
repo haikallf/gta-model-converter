@@ -67,6 +67,7 @@ public sealed class SaToLegacyConversionService
         new PartClassifyStep(frameMap),
         new RigBuildStep(profile, frameMap),
         new MaterialMapStep(),
+        new GlassSeparationStep(), // M7 task 4: glass separation + report
         new TextureConvertStep(),
         new NormalSpecularStep(), // M7 task 2: generated normal/specular maps
         new CollisionBuildStep(profile),
