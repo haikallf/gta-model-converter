@@ -416,7 +416,8 @@ public static class BcDecoder
                 var c1 = BinaryPrimitives.ReadUInt16LittleEndian(block[(colorOffset + 2)..(colorOffset + 4)]);
                 var indices = BinaryPrimitives.ReadUInt32LittleEndian(block[(colorOffset + 4)..(colorOffset + 8)]);
 
-                var palette = Bc1Palette(c0, c1, out var transparent1);
+                // BC2/BC3 colour blocks are always 4-colour; only BC1 uses c0 <= c1 for 1-bit alpha.
+                var palette = Bc1Palette(c0, c1, !explicitAlpha && !interpolateAlpha, out var transparent1);
 
                 for (var py = 0; py < 4; py++)
                 {
@@ -470,18 +471,19 @@ public static class BcDecoder
         var alphas = new byte[8];
         alphas[0] = a0;
         alphas[1] = a1;
+        // alphas[0] and [1] are the endpoints; the interpolated values start at index 2.
         if (a0 > a1)
         {
-            for (var i = 1; i <= 7; i++)
+            for (var i = 1; i <= 6; i++)
             {
-                alphas[i] = (byte)((7 - i) * a0 / 7 + i * a1 / 7);
+                alphas[i + 1] = (byte)(((7 - i) * a0 + i * a1) / 7);
             }
         }
         else
         {
-            for (var i = 1; i <= 5; i++)
+            for (var i = 1; i <= 4; i++)
             {
-                alphas[i] = (byte)((6 - i) * a0 / 6 + i * a1 / 6);
+                alphas[i + 1] = (byte)(((5 - i) * a0 + i * a1) / 5);
             }
 
             alphas[6] = 0;
@@ -497,7 +499,7 @@ public static class BcDecoder
         return result;
     }
 
-    private static (byte R, byte G, byte B)[] Bc1Palette(ushort c0, ushort c1, out bool transparent1)
+    private static (byte R, byte G, byte B)[] Bc1Palette(ushort c0, ushort c1, bool allowTransparent, out bool transparent1)
     {
         static (byte, byte, byte) Rgb(ushort value)
         {
@@ -509,7 +511,7 @@ public static class BcDecoder
 
         var p0 = Rgb(c0);
         var p1 = Rgb(c1);
-        transparent1 = c0 <= c1;
+        transparent1 = allowTransparent && c0 <= c1;
         if (transparent1)
         {
             // 3-colour mode: index 3 = transparent black.

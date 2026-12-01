@@ -138,10 +138,8 @@ public sealed class SaToLegacyWriter
     private static readonly string[] WheelBoneNames = ["wheel_lf", "wheel_rf", "wheel_lr", "wheel_rr"];
 
     /// <summary>
-    /// SA cars are bigger than V cars and their origin is not the V one (V puts the
-    /// origin near axle height, not on the ground). The template's wheel layout is the
-    /// reference: scale so the SA wheelbase equals the template's, then translate so the
-    /// SA wheel centres land on the template's wheel centres.
+    /// The template's wheel layout is the reference for the ground and the axle height: the
+    /// SA wheel centres are translated onto the template's wheel centres. The scale stays 1.
     /// </summary>
     private static Fit ComputeFit(Vehicle vehicle, Skeleton skeleton, VBoneRig? rig, Matrix4x4[] world)
     {
@@ -170,12 +168,10 @@ public sealed class SaToLegacyWriter
         var tplFront = (templateWheels["wheel_lf"] + templateWheels["wheel_rf"]) / 2f;
         var tplRear = (templateWheels["wheel_lr"] + templateWheels["wheel_rr"]) / 2f;
 
-        var saWheelbase = MathF.Abs(saFront.Y - saRear.Y);
-        var tplWheelbase = MathF.Abs(tplFront.Y - tplRear.Y);
-        var scale = saWheelbase > 0.5f && tplWheelbase > 0.5f
-            ? Math.Clamp(tplWheelbase / saWheelbase, 0.5f, 1.5f)
-            : 1f;
-
+        // SA units are metres and SA cars are life-size next to a V ped: keep the scale at 1.
+        // (Shrinking to the template's wheelbase made long cars up to 25% too small, so the
+        // seated ped's head rose through the roof.) Only the wheel centres are aligned.
+        const float scale = 1f;
         var saCentre = (saFront + saRear) / 2f * scale;
         var tplCentre = new Vector3((tplFront.X + tplRear.X) / 2f, (tplFront.Y + tplRear.Y) / 2f, (tplFront.Z + tplRear.Z) / 2f);
         var offset = new Vector3(0f, tplCentre.Y - saCentre.Y, tplCentre.Z - saCentre.Z);
@@ -227,13 +223,40 @@ public sealed class SaToLegacyWriter
             }
 
             var bone = bones[index];
-            var parentWorld = bone.ParentIndex >= 0 && bone.ParentIndex < bones.Length
-                ? AbsoluteTranslation(bones, bone.ParentIndex)
-                : SharpDX.Vector3.Zero;
-            bone.Translation = new SharpDX.Vector3(target.X, target.Y, target.Z) - parentWorld;
+            var target3 = new SharpDX.Vector3(target.X, target.Y, target.Z);
+            if (bone.ParentIndex >= 0 && bone.ParentIndex < bones.Length)
+            {
+                // Local translation such that parentRotation * local + parentPosition = target.
+                var (parentPosition, parentRotation) = WorldOf(bones, bone.ParentIndex);
+                var inverse = parentRotation;
+                inverse.Invert();
+                bone.Translation = SharpDX.Vector3.Transform(target3 - parentPosition, inverse);
+            }
+            else
+            {
+                bone.Translation = target3;
+            }
+
             bone.Scale = new SharpDX.Vector3(1, 1, 1);
             return true;
         }
+
+        // The template's own seat layout: the rear seats and the steering wheel keep their
+        // template offsets from the front seat.
+        Vector3? TemplatePosition(string name)
+        {
+            if (!indexByName.TryGetValue(name, out var i))
+            {
+                return null;
+            }
+
+            var p = AbsoluteTranslation(bones, i);
+            return new Vector3(p.X, p.Y, p.Z);
+        }
+
+        var tplSeatFront = TemplatePosition("seat_dside_f");
+        var tplSeatRear = TemplatePosition("seat_dside_r");
+        var tplSteering = TemplatePosition("steeringwheel");
 
         // Wheels (and the hubs that sit on them).
         var wheels = 0;
@@ -311,12 +334,40 @@ public sealed class SaToLegacyWriter
 
         if (seatAnchorIndex >= 0)
         {
-            var seatOrigin = fit.Apply(world[seatAnchorIndex].Translation);
-            seatBones += MoveTo("seat_dside_f", seatOrigin + new Vector3(-0.2f, 0f, 0f)) ? 1 : 0;
-            seatBones += MoveTo("seat_pside_f", seatOrigin + new Vector3(0.2f, 0f, 0f)) ? 1 : 0;
-            seatBones += MoveTo("steeringwheel", seatOrigin + new Vector3(-0.18f, 0.35f, 0.33f)) ? 1 : 0;
-            seatBones += MoveTo("seat_dside_r", seatOrigin + new Vector3(-0.2f, -0.9f, 0f)) ? 1 : 0;
-            seatBones += MoveTo("seat_pside_r", seatOrigin + new Vector3(0.2f, -0.9f, 0f)) ? 1 : 0;
+            // "ped_frontseat" is the PASSENGER seat (x > 0, the driver is its mirror image);
+            // V's driver seat is on the left (x < 0). Calibrated on the stock sultan: the V
+            // seat bone sits ~0.11 inboard of, ~0.09 behind and ~0.03 below the SA anchor.
+            var anchor = fit.Apply(world[seatAnchorIndex].Translation);
+            var seatX = MathF.Max(MathF.Abs(anchor.X) - 0.11f, 0.25f);
+            var seatY = anchor.Y - 0.09f;
+            var seatZ = anchor.Z - 0.03f;
+            var roof = CabinRoofZ(placed, fit, seatX, seatY);
+            if (roof is { } roofZ)
+            {
+                // Low roofs (sports cars) would push the seated ped's head through the metal.
+                seatZ = MathF.Min(seatZ, roofZ - MinSeatHeadroom);
+            }
+
+            var driver = new Vector3(-seatX, seatY, seatZ);
+            var passenger = new Vector3(seatX, seatY, seatZ);
+            report.Info("VF-SAW-317",
+                $"Driver seat at {driver.X:F2}/{driver.Y:F2}/{driver.Z:F2} (left-hand drive), roof {(roof is { } r ? r.ToString("F2") : "n/a")}.");
+            seatBones += MoveTo("seat_dside_f", driver) ? 1 : 0;
+            seatBones += MoveTo("seat_pside_f", passenger) ? 1 : 0;
+            if (tplSeatFront is { } front)
+            {
+                if (tplSeatRear is { } rear)
+                {
+                    var rearOffset = new Vector3(0f, rear.Y - front.Y, rear.Z - front.Z);
+                    seatBones += MoveTo("seat_dside_r", driver + rearOffset) ? 1 : 0;
+                    seatBones += MoveTo("seat_pside_r", passenger + rearOffset) ? 1 : 0;
+                }
+
+                if (tplSteering is { } steering)
+                {
+                    seatBones += MoveTo("steeringwheel", driver + new Vector3(steering.X - front.X, steering.Y - front.Y, steering.Z - front.Z)) ? 1 : 0;
+                }
+            }
         }
 
         skeleton.BuildTransformations();
@@ -370,18 +421,50 @@ public sealed class SaToLegacyWriter
 
         return sums.ToDictionary(kv => kv.Key, kv => kv.Value.Sum / kv.Value.Count, StringComparer.OrdinalIgnoreCase);
     }
-    private static SharpDX.Vector3 AbsoluteTranslation(CodeWalker.GameFiles.Bone[] bones, int index)
+    private const float MinSeatHeadroom = 0.9f;
+
+    /// <summary>The highest fitted vertex above the front seats (the roof line over the driver), or null.</summary>
+    private static float? CabinRoofZ(List<PlacedMesh> placed, Fit fit, float seatX, float seatY)
     {
-        var position = new SharpDX.Vector3();
-        var current = bones[index];
-        var guard = 0;
-        while (current is not null && guard++ < 128)
+        var top = float.MinValue;
+        foreach (var item in placed)
         {
-            position += SharpDX.Vector3.Transform(current.Translation, current.Rotation);
+            foreach (var i in ReferencedVertices(item.Mesh))
+            {
+                var p = fit.Apply(Vector3.Transform(item.Mesh.Positions[i], item.World));
+                if (MathF.Abs(p.X) <= seatX + 0.3f && MathF.Abs(p.Y - seatY) <= 0.4f && p.Z > top)
+                {
+                    top = p.Z;
+                }
+            }
+        }
+
+        return top > float.MinValue ? top : null;
+    }
+
+    /// <summary>World position of a bone: each ancestor's rotation turns the translations below it (as the game does).</summary>
+    private static SharpDX.Vector3 AbsoluteTranslation(CodeWalker.GameFiles.Bone[] bones, int index) =>
+        WorldOf(bones, index).Position;
+
+    private static (SharpDX.Vector3 Position, SharpDX.Quaternion Rotation) WorldOf(CodeWalker.GameFiles.Bone[] bones, int index)
+    {
+        var chain = new List<CodeWalker.GameFiles.Bone>();
+        var current = bones[index];
+        while (current is not null && chain.Count < 128)
+        {
+            chain.Add(current);
             current = current.ParentIndex >= 0 && current.ParentIndex < bones.Length ? bones[current.ParentIndex] : null;
         }
 
-        return position;
+        var position = SharpDX.Vector3.Zero;
+        var rotation = SharpDX.Quaternion.Identity;
+        for (var i = chain.Count - 1; i >= 0; i--)
+        {
+            position += SharpDX.Vector3.Transform(chain[i].Translation, rotation);
+            rotation *= chain[i].Rotation;
+        }
+
+        return (position, rotation);
     }
 
     private static Matrix4x4[] ComputeWorldByIndex(Vehicle vehicle)
@@ -420,11 +503,37 @@ public sealed class SaToLegacyWriter
     /// <summary>An IR mesh with the SA frame world matrix that places it in model space and its target V bone.</summary>
     private sealed record PlacedMesh(Mesh Mesh, Matrix4x4 World, string VBone, bool IsLight = false);
 
+    private static bool IsWheelTag(SemanticTag tag) =>
+        tag is SemanticTag.Wheel or SemanticTag.WheelFrontLeft or SemanticTag.WheelFrontRight
+            or SemanticTag.WheelRearLeft or SemanticTag.WheelRearRight;
+
+    /// <summary>
+    /// The one wheel mesh the game instances on every wheel: the shared "wheel" frame, or, for
+    /// models that ship an explicit wheel_xx frame instead (e.g. only wheel_rf), that frame.
+    /// </summary>
+    private static Part? FindWheelPart(Vehicle vehicle)
+    {
+        bool HasMesh(Part p) => p.State == PartState.Intact
+            && p.BoneIndex >= 0 && p.BoneIndex < vehicle.Skeleton.Count
+            && p.Meshes.Any(m => m.LodLevel == 0 && m.Positions.Count > 0 && m.Indices.Count >= 3);
+
+        foreach (var tag in new[] { SemanticTag.Wheel, SemanticTag.WheelFrontLeft, SemanticTag.WheelFrontRight, SemanticTag.WheelRearLeft, SemanticTag.WheelRearRight })
+        {
+            var part = vehicle.Parts.FirstOrDefault(p => p.SemanticTag == tag && HasMesh(p));
+            if (part is not null)
+            {
+                return part;
+            }
+        }
+
+        return null;
+    }
+
     /// <summary>
     /// All renderable IR meshes: intact, highest-detail parts only. Mesh positions are
-    /// frame-local in the IR, so each carries its frame's world matrix. The shared
-    /// "wheel" frame is excluded: it is one mesh the game instances on all four wheels,
-    /// so it goes into the wheel drawable instead (see ReplaceWheels).
+    /// frame-local in the IR, so each carries its frame's world matrix. The wheel frames are
+    /// excluded: the wheel is one mesh the game instances on all four wheels, so it goes
+    /// into the wheel drawable instead (see ReplaceWheels).
     /// </summary>
     private static List<PlacedMesh> CollectMeshes(Vehicle vehicle, VBoneRig? rig, Matrix4x4[] world)
     {
@@ -432,7 +541,7 @@ public sealed class SaToLegacyWriter
         foreach (var part in vehicle.Parts)
         {
             if (part.State != PartState.Intact || part.BoneIndex < 0 || part.BoneIndex >= vehicle.Skeleton.Count
-                || part.SemanticTag == SemanticTag.Wheel)
+                || IsWheelTag(part.SemanticTag))
             {
                 continue;
             }
@@ -608,6 +717,16 @@ public sealed class SaToLegacyWriter
     /// </summary>
     private static string? ShaderRoleOf(Vehicle vehicle, int materialIndex)
     {
+        var role = ResolveShaderRole(vehicle, materialIndex);
+
+        // The stock vehicle_tire shader pairs a black tyre-wall diffuse with its own normal, dirt
+        // and spec maps laid out for V's tyre UVs; on SA tyre UVs it renders as speckles. The SA
+        // tyre is a plain diffuse (vehicletyres128), so it goes through vehicle_mesh.
+        return string.Equals(role, "vehicle_tire", StringComparison.OrdinalIgnoreCase) ? "vehicle_mesh" : role;
+    }
+
+    private static string? ResolveShaderRole(Vehicle vehicle, int materialIndex)
+    {
         if (vehicle.Extras.TryGetValue("v.shaderByIndex", out var obj) && obj is string[] byIndex
             && materialIndex >= 0 && materialIndex < byIndex.Length)
         {
@@ -639,15 +758,14 @@ public sealed class SaToLegacyWriter
     }
 
     /// <summary>
-    /// The SA "wheel" frame is ONE mesh the game instances on all four wheels; V does the same
+    /// The SA wheel is ONE mesh (the shared "wheel" frame, or the single wheel_xx frame some models ship) the game instances on all four wheels; V does the same
     /// with the wheel_lf child drawable (the other wheel children are empty). The SA wheel,
-    /// scaled with the body, goes into that drawable centred on its bone and turned 180 degrees
-    /// about Z (the SA mesh is the right-hand wheel, the V drawable is the left-hand one).
+    /// scaled with the body, goes into that drawable centred on its bone and oriented as the
+    /// left-hand wheel (see the turn below).
     /// </summary>
     private static void ReplaceWheels(Vehicle vehicle, FragType fragment, VBoneRig? rig, Matrix4x4[] world, Fit fit, Report report)
     {
-        var wheelPart = vehicle.Parts.FirstOrDefault(p => p.SemanticTag == SemanticTag.Wheel && p.State == PartState.Intact
-            && p.Meshes.Any(m => m.LodLevel == 0 && m.Positions.Count > 0 && m.Indices.Count >= 3));
+        var wheelPart = FindWheelPart(vehicle);
         var bones = fragment.Drawable?.Skeleton?.Bones?.Items;
         var wheelBone = bones?.FirstOrDefault(b => string.Equals(b.Name, "wheel_lf", StringComparison.OrdinalIgnoreCase));
         if (wheelPart is null || wheelBone is null)
@@ -674,7 +792,17 @@ public sealed class SaToLegacyWriter
             return;
         }
 
-        var turn = Matrix4x4.CreateRotationZ(MathF.PI);
+        // The SA mesh is the right-hand wheel and the V drawable is the left-hand one: the shared
+        // "wheel" frame and a right-hand wheel frame are turned 180 degrees, a left-hand one is not.
+        var frameRotation = world[wheelPart.BoneIndex];
+        frameRotation.Translation = Vector3.Zero;
+        var turn = wheelPart.SemanticTag switch
+        {
+            SemanticTag.Wheel => Matrix4x4.CreateRotationZ(MathF.PI),
+            SemanticTag.WheelFrontRight or SemanticTag.WheelRearRight => frameRotation * Matrix4x4.CreateRotationZ(MathF.PI),
+            _ => frameRotation,
+        };
+
         var placed = wheelPart.Meshes
             .Where(m => m.LodLevel == 0 && m.Positions.Count > 0 && m.Indices.Count >= 3)
             .Select(m => new PlacedMesh(m, turn, "wheel_lf"))
@@ -1314,38 +1442,32 @@ public sealed class SaToLegacyWriter
         var textures = new List<CodeWalker.GameFiles.Texture>();
         foreach (var irTexture in vehicle.Textures)
         {
-            // Small textures (tyre tread, grunge, scratches — fine high-frequency detail
-            // that BC quantization turns into dots) stay uncompressed A8R8G8B8, which is
-            // a valid YTD format and lossless. Larger ones are block-compressed:
-            // BC1 (DXT1) opaque, BC3 (DXT5) where alpha matters.
+            // Block-compressed only (the Enhanced conversion and the game expect it): BC1
+            // (DXT1) opaque, BC3 (DXT5) where alpha matters. Tiny textures (32x32 rims, 128x
+            // tyre treads) are enlarged with nearest-neighbour first, so each source pixel
+            // becomes whole 4x4 blocks and survives the 565 quantisation without dots.
+            var (pixels, width, height) = UpscaleSmall(irTexture.Pixels, irTexture.Width, irTexture.Height);
             byte[] data;
             CodeWalker.GameFiles.TextureFormat format;
             int stride;
-            if (irTexture.Width <= 64 || irTexture.Height <= 64)
+            if (HasAlpha(pixels))
             {
-                data = SwizzleRgbaToBgra(irTexture.Pixels);
-                format = CodeWalker.GameFiles.TextureFormat.D3DFMT_A8R8G8B8;
-                stride = irTexture.Width * 4;
-            }
-            else if (HasAlpha(irTexture.Pixels))
-            {
-                data = BcEncoder.EncodeBc3(irTexture.Pixels, irTexture.Width, irTexture.Height);
+                data = BcEncoder.EncodeBc3(pixels, width, height);
                 format = CodeWalker.GameFiles.TextureFormat.D3DFMT_DXT5;
-                stride = Math.Max(1, irTexture.Width / 4) * 16;
+                stride = Math.Max(1, width / 4) * 16;
             }
             else
             {
-                data = BcEncoder.EncodeBc1(irTexture.Pixels, irTexture.Width, irTexture.Height);
+                data = BcEncoder.EncodeBc1(pixels, width, height);
                 format = CodeWalker.GameFiles.TextureFormat.D3DFMT_DXT1;
-                stride = Math.Max(1, irTexture.Width / 4) * 8;
+                stride = Math.Max(1, width / 4) * 8;
             }
-
             var cw = new CodeWalker.GameFiles.Texture
             {
                 Name = irTexture.Name,
                 NameHash = JenkHash.GenHash(irTexture.Name),
-                Width = (ushort)irTexture.Width,
-                Height = (ushort)irTexture.Height,
+                Width = (ushort)width,
+                Height = (ushort)height,
                 Depth = 1,
                 Format = format,
                 Levels = 1,
@@ -1360,6 +1482,28 @@ public sealed class SaToLegacyWriter
 
         var ytd = new YtdFile { TextureDict = dict };
         return ytd.Save();
+    }
+
+    /// <summary>Doubles a texture (nearest-neighbour) until its larger side reaches 128 pixels.</summary>
+    private static (byte[] Pixels, int Width, int Height) UpscaleSmall(byte[] rgba, int width, int height)
+    {
+        while (Math.Max(width, height) < 128 && width * 2 <= 4096 && height * 2 <= 4096)
+        {
+            var nw = width * 2;
+            var nh = height * 2;
+            var next = new byte[nw * nh * 4];
+            for (var y = 0; y < nh; y++)
+            {
+                for (var x = 0; x < nw; x++)
+                {
+                    Buffer.BlockCopy(rgba, ((y / 2) * width + x / 2) * 4, next, (y * nw + x) * 4, 4);
+                }
+            }
+
+            (rgba, width, height) = (next, nw, nh);
+        }
+
+        return (rgba, width, height);
     }
 
     private static byte[] SwizzleRgbaToBgra(byte[] rgba)
