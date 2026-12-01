@@ -3,6 +3,7 @@ using System.Numerics;
 using CodeWalker.GameFiles;
 using VehicleForge.Core;
 using VehicleForge.Core.Ir;
+using VehicleForge.Core.Mapping;
 using VehicleForge.Core.Reporting;
 using VehicleForge.Core.Transforms;
 using IrBone = VehicleForge.Core.Ir.Bone;
@@ -76,6 +77,7 @@ public sealed class SaToLegacyWriter
         //    to the template bone each part maps to), and fill the wheel drawable.
         var triangles = ReplaceGeometry(vehicle, drawable, placed, fit, report);
         ReplaceWheels(vehicle, fragment, rig, world, fit, report);
+        var damagedParts = ReplaceDamage(vehicle, fragment, drawable, rig, world, fit, report);
 
         // 4. Replace the shader set from the IR materials (MaterialMap shader roles).
         //    The fragment's physics children (wheels, hubs, glass shards) keep their
@@ -955,6 +957,143 @@ public sealed class SaToLegacyWriter
         report.Info("VF-SAW-316", $"Wheel drawable replaced with the SA wheel ({built} triangles over all LODs).");
     }
 
+    /// <summary>
+    /// M7 task 5: damage geometry. SA ships damaged parts as separate frames
+    /// (boot_dam, bonnet_dam, ...). V fragments carry the damaged geometry in each
+    /// physics child's Drawable2. For every SA damaged part whose V-bone (rig map)
+    /// matches a fragment child, the SA damaged mesh is built into that child's
+    /// Drawable2 (High LOD; lower LODs keep the same geometry, as the body does).
+    /// Parts without a matching child keep the template's damage geometry — never
+    /// removed, so detach behaviour stays the game-proven template's own.
+    /// </summary>
+    private static int ReplaceDamage(Vehicle vehicle, FragType fragment, FragDrawable drawable, VBoneRig? rig, Matrix4x4[] world, Fit fit, Report report)
+    {
+        var damaged = vehicle.Parts
+            .Where(p => p.State == PartState.Damaged
+                && p.BoneIndex >= 0 && p.BoneIndex < vehicle.Skeleton.Count
+                && p.Meshes.Any(m => m.LodLevel == 0 && m.Positions.Count > 0 && m.Indices.Count >= 3))
+            .ToList();
+        if (damaged.Count == 0 || fragment.PhysicsLODGroup?.PhysicsLOD1?.Children?.data_items is not { } children)
+        {
+            report.Info("VF-SAW-317", "No SA damaged parts (or no physics children); damage geometry stays the template's own.");
+            return 0;
+        }
+
+        var bones = fragment.Drawable?.Skeleton?.Bones?.Items;
+        var geometryShader = vehicle.Extras.TryGetValue("v.geometryShader", out var gsObj)
+            && gsObj is Dictionary<DrawableGeometry, string> gs ? gs : [];
+        var unmapped = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var built = 0;
+        var filled = 0;
+        var filledDrawables = new List<FragDrawable>();
+
+        foreach (var part in damaged)
+        {
+            var boneName = vehicle.Skeleton[part.BoneIndex].Name;
+
+            // Damaged SA frames (boot_dam) are their own bones with no direct map
+            // entry: resolve the V bone through the base name (boot), the same way
+            // PartClassify classifies them.
+            var baseName = FrameNameMap.VariantBaseName(boneName);
+            var vBone = rig?.BoneMap.GetValueOrDefault(boneName) is { Length: > 0 } mapped && mapped != boneName
+                ? mapped
+                : rig?.BoneMap.GetValueOrDefault(baseName) ?? baseName;
+            var bone = bones?.FirstOrDefault(b => string.Equals(b.Name, vBone, StringComparison.OrdinalIgnoreCase));
+            if (bone is null)
+            {
+                continue;
+            }
+
+            // The child whose BoneTag matches the damaged part's V bone.
+            var child = children.FirstOrDefault(c => c?.BoneTag == bone.Tag);
+            if (child is null)
+            {
+                continue;
+            }
+
+            // The sultan-style templates ship no Drawable2 and no child geometry:
+            // create the damaged drawable as a shallow copy of the intact one
+            // (skeleton, shader group, frag matrices), give it a fresh High model,
+            // and take the vertex declaration from the ROOT drawable's geometry.
+            var target = child.Drawable2 ?? CreateDamageDrawable(child, drawable, report);
+            child.Drawable2 = target;
+            var template = target.DrawableModels?.High?.FirstOrDefault()?.Geometries?.FirstOrDefault()
+                ?? drawable.DrawableModels?.High?.FirstOrDefault()?.Geometries?.FirstOrDefault();
+            if (template?.VertexBuffer?.Info is null)
+            {
+                continue; // no vertex declaration anywhere to inherit
+            }
+
+            var placedDamage = part.Meshes
+                .Where(m => m.LodLevel == 0 && m.Positions.Count > 0 && m.Indices.Count >= 3)
+                .Select(m => new PlacedMesh(m, world[part.BoneIndex], vBone))
+                .ToList();
+
+            var newGeometries = new List<DrawableGeometry>();
+            foreach (var group in placedDamage.GroupBy(p => p.Mesh.MaterialIndex).OrderBy(g => g.Key))
+            {
+                foreach (var chunk in ChunkByVertexLimit(group.ToList()))
+                {
+                    var geometry = BuildGeometry(chunk, template, [], fit, target, unmapped, report);
+                    if (geometry is null)
+                    {
+                        continue;
+                    }
+
+                    var shaderName = ShaderRoleOf(vehicle, group.Key);
+                    if (shaderName is not null)
+                    {
+                        geometryShader[geometry] = ShaderKey(shaderName, vehicle.Materials[group.Key]);
+                    }
+
+                    newGeometries.Add(geometry);
+                }
+            }
+
+            if (newGeometries.Count > 0)
+            {
+                var damageModel = target.DrawableModels?.High?.FirstOrDefault(m => m is not null)
+                    ?? target.DrawableModels!.High![0];
+                AssignGeometries(damageModel, newGeometries);
+                built += newGeometries.Sum(g => (int)g.TrianglesCount);
+                filled++;
+                filledDrawables.Add(target);
+            }
+        }
+
+        vehicle.Extras["v.geometryShader"] = geometryShader;
+        vehicle.Extras["v.damagedChildren"] = filled;
+        vehicle.Extras["v.damagedDrawables"] = filledDrawables;
+        foreach (var filledDrawable in filledDrawables)
+        {
+            filledDrawable.BuildRenderMasks();
+            UpdateBounds(filledDrawable, report, "Damaged drawable");
+        }
+
+        report.Info("VF-SAW-318",
+            $"Damage geometry from SA _dam parts: {filled}/{damaged.Count} part(s) filled ({built} triangles); the rest keep the template's damaged meshes.");
+        return filled;
+    }
+
+    /// <summary>
+    /// A damaged-slot drawable for templates that ship none: a shallow copy of the
+    /// child's intact drawable (skeleton, shader group, frag matrices, bounds), with
+    /// a fresh empty High model — the geometry is replaced by the caller.
+    /// </summary>
+    private static FragDrawable CreateDamageDrawable(FragPhysTypeChild child, FragDrawable root, Report report)
+    {
+        var source = child.Drawable1!;
+        var copy = (FragDrawable)source.ShallowCopy();
+        copy.Name = (source.Name?.ToString() ?? "damage") + "_dam";
+        copy.DrawableModels = new DrawableModelsBlock
+        {
+            High = [new DrawableModel { RenderMaskFlags = source.DrawableModels?.High?.FirstOrDefault()?.RenderMaskFlags ?? 0 }],
+        };
+        copy.AllModels = [.. copy.DrawableModels.High];
+        copy.ShaderGroup = copy.ShaderGroup ?? root.ShaderGroup;
+        return copy;
+    }
+
     private static string ShaderKey(string role, Material material) =>
         UsesSaDiffuse(role) ? $"{role}|{material.Textures.Diffuse}" : role;
 
@@ -1345,19 +1484,21 @@ public sealed class SaToLegacyWriter
         group.Shaders.data_items = newShaders.ToArray();
         group.ShadersCount1 = (ushort)newShaders.Count;
 
-        // Assign shader ids to every rebuilt geometry (all LODs of the body and the wheel
-        // drawable) from the shader key recorded for it in ReplaceGeometry; anything
-        // unmapped uses the first shader.
+        // Assign shader ids to every rebuilt geometry (all LODs of the body, the wheel
+        // drawable, and the damaged Drawable2 slots filled by ReplaceDamage) from the
+        // shader key recorded for it in ReplaceGeometry; anything unmapped uses the
+        // first shader.
         var geometryShader = vehicle.Extras.TryGetValue("v.geometryShader", out var gsObj)
             && gsObj is Dictionary<DrawableGeometry, string> gs ? gs : null;
         var wheelDrawable = vehicle.Extras.TryGetValue("v.wheelDrawable", out var wdObj) ? wdObj as FragDrawable : null;
-        foreach (var target in new[] { drawable, wheelDrawable })
+        var damagedDrawables = vehicle.Extras.TryGetValue("v.damagedDrawables", out var ddObj)
+            && ddObj is List<FragDrawable> dd ? dd : [];
+        var remapTargets = new[] { drawable, wheelDrawable }
+            .Where(t => t is not null)
+            .Cast<FragDrawable>()
+            .Concat(damagedDrawables);
+        foreach (var target in remapTargets)
         {
-            if (target is null)
-            {
-                continue;
-            }
-
             foreach (var models in LodModelSets(target))
             {
                 foreach (var model in models ?? [])
@@ -1385,8 +1526,12 @@ public sealed class SaToLegacyWriter
         // shader ids index the OLD shader set. They are emptied the way stock vehicles
         // do it: the whole DrawableModels block is dropped (an empty-but-present LOD list
         // writes a block the reader chokes on, and a model with zero geometries breaks the
-        // writer). The wheel drawable is the exception: it holds the SA wheel (ReplaceWheels).
-        var children = FragmentChildren(fragment).Where(c => !ReferenceEquals(c, wheelDrawable)).ToList();
+        // writer). The wheel drawable is the exception (ReplaceWheels); the damaged
+        // Drawable2 drawables filled by ReplaceDamage keep their geometry, with shader
+        // ids already remapped above into the new set.
+        var children = FragmentChildren(fragment)
+            .Where(c => !ReferenceEquals(c, wheelDrawable) && !damagedDrawables.Contains(c, ReferenceEqualityComparer.Instance))
+            .ToList();
         foreach (var child in children)
         {
             child.DrawableModels = null;
