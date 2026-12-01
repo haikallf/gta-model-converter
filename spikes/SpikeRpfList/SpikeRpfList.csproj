@@ -1,0 +1,28 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>disable</Nullable>
+    <AssemblyName>spike-rpf-list</AssemblyName>
+    <RootNamespace>GtaAssetConverter.Spikes</RootNamespace>
+  </PropertyGroup>
+
+  <PropertyGroup Condition="'$(CodeWalkerHome)' == ''">
+      <!-- Default: the local CodeWalker source build used by the app. -->
+      <CodeWalkerHome>E:\GTA Models\Tools\CodeWalker-src</CodeWalkerHome>
+    </PropertyGroup>
+
+  <ItemGroup>
+    <Reference Include="CodeWalker.Core">
+      <HintPath>$(CodeWalkerHome)\CodeWalker.Core\bin\Release\netstandard2.0\CodeWalker.Core.dll</HintPath>
+    </Reference>
+    <Reference Include="SharpDX">
+      <HintPath>$(CodeWalkerHome)\CodeWalker.Core\bin\Release\netstandard2.0\SharpDX.dll</HintPath>
+    </Reference>
+    <Reference Include="SharpDX.Mathematics">
+      <HintPath>$(CodeWalkerHome)\CodeWalker.Core\bin\Release\netstandard2.0\SharpDX.Mathematics.dll</HintPath>
+    </Reference>
+  </ItemGroup>
+
+</Project>

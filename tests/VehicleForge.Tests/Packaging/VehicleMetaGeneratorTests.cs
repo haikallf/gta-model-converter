@@ -75,7 +75,7 @@ public class VehicleMetaGeneratorTests
             .Generate(SampleVehicle(), "vf_test_car", null, "car-2door", report);
 
         var vehicles = XDocument.Parse(metas["vehicles.meta"]);
-        var item = vehicles.Descendants("InitDatas").Descendants("Item").Single();
+        var item = vehicles.Descendants("InitDatas").Elements("Item").Single();
         Assert.Equal("vf_test_car", (string?)item.Element("modelName"));
         Assert.Equal("vf_test_car", (string?)item.Element("txdName"));
         Assert.Equal("vf_test_car", (string?)item.Element("handlingId"));
@@ -176,6 +176,36 @@ public class VehicleMetaGeneratorTests
         var handling = XDocument.Parse(metas["handling.meta"]);
         Assert.Contains(handling.Descendants("handlingName"), e => e.Value == "vf_test_car");
         Assert.Contains(report.Entries, e => e.Code == "VF-HND-302");
+    }
+
+    /// <summary>
+    /// The game-proven route (D42): the add-on reuses the stock handling of the
+    /// template vehicle — vehicles.meta names the stock handling id and
+    /// handling.meta stays empty (no custom entry).
+    /// </summary>
+    [Fact]
+    public void StockHandlingRoute_UsesTheStockIdAndAnEmptyHandlingFile()
+    {
+        if (!TemplatesAvailable)
+        {
+            return;
+        }
+
+        var report = new Report();
+        var metas = new VehicleMetaGenerator(TemplatesDir)
+            .Generate(SampleVehicle(), "vf_test_car", null, "car-2door", report,
+                stockHandlingId: "banshee", stockMakeName: "banshee");
+
+        var vehicles = XDocument.Parse(metas["vehicles.meta"]);
+        var item = vehicles.Descendants("InitDatas").Elements("Item").Single();
+        Assert.Equal("banshee", (string?)item.Element("handlingId"));
+        Assert.Equal("banshee", (string?)item.Element("vehicleMakeName"));
+        Assert.Equal("banshee_COVER_OFFSET_INFO", (string?)item.Element("coverBoundOffsets"));
+
+        // handling.meta carries no handling item (the stock entry is used).
+        var handling = XDocument.Parse(metas["handling.meta"]);
+        Assert.Empty(handling.Descendants("handlingName"));
+        Assert.False(metas["handling.meta"].Contains("{{", StringComparison.Ordinal));
     }
 
     /// <summary>The full set must pass MetaValidator (checkpoint C6.1).</summary>

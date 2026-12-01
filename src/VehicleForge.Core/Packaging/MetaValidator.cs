@@ -13,9 +13,19 @@ namespace VehicleForge.Core.Packaging;
 public static class MetaValidator
 {
     /// <summary>Validates a generated meta set (file name → text). Returns true when clean.</summary>
-    public static bool Validate(IReadOnlyDictionary<string, string> metas, string modelName, Report report)
+    /// <param name="stockHandlingIds">
+    /// Stock handling ids the add-on may reference (the stock-handling route,
+    /// D42). When a handling id is not the model's own name, it must be one of
+    /// these.
+    /// </param>
+    public static bool Validate(
+        IReadOnlyDictionary<string, string> metas,
+        string modelName,
+        Report report,
+        IEnumerable<string>? stockHandlingIds = null)
     {
         var clean = true;
+        var stockIds = new HashSet<string>(stockHandlingIds ?? Array.Empty<string>(), StringComparer.OrdinalIgnoreCase);
         var parsed = new Dictionary<string, XDocument>(StringComparer.OrdinalIgnoreCase);
 
         // 0. Root elements must match what the game's meta parser expects
@@ -68,7 +78,7 @@ public static class MetaValidator
         // 3. vehicles.meta references match the model name.
         if (parsed.TryGetValue("vehicles.meta", out var vehiclesDoc))
         {
-            var item = vehiclesDoc.Descendants("InitDatas").Descendants("Item").FirstOrDefault();
+            var item = vehiclesDoc.Descendants("InitDatas").Elements("Item").FirstOrDefault();
             if (item is null)
             {
                 report.Error("VF-VAL-312", "vehicles.meta has no InitDatas Item.");
@@ -76,7 +86,22 @@ public static class MetaValidator
             }
             else
             {
-                foreach (var elementName in new[] { "modelName", "txdName", "handlingId" })
+                // The handling id is either the add-on's own entry or a stock
+                // handling id (the stock-handling route, D42) — both are valid.
+                var handlingId = item.Element("handlingId")?.Value;
+                if (string.IsNullOrWhiteSpace(handlingId))
+                {
+                    report.Error("VF-VAL-313", "vehicles.meta has no handlingId.");
+                    clean = false;
+                }
+                else if (!handlingId.Equals(modelName, StringComparison.OrdinalIgnoreCase) && !stockIds.Contains(handlingId))
+                {
+                    report.Error("VF-VAL-313",
+                        $"vehicles.meta handlingId is '{handlingId}'; expected '{modelName}' or a stock handling id.");
+                    clean = false;
+                }
+
+                foreach (var elementName in new[] { "modelName", "txdName" })
                 {
                     var value = item.Element(elementName)?.Value;
                     if (!string.Equals(value, modelName, StringComparison.OrdinalIgnoreCase))
@@ -124,11 +149,22 @@ public static class MetaValidator
             }
         }
 
-        // 5. handling.meta has an entry for the model (when the generator produced one).
+        // 5. handling.meta either carries an entry for the model, or is the
+        //    empty container that means "reuse the stock handling" (D42).
         if (parsed.TryGetValue("handling.meta", out var handlingDoc))
         {
             var names = handlingDoc.Descendants("handlingName").Select(e => e.Value).ToList();
-            if (!names.Contains(modelName, StringComparer.OrdinalIgnoreCase))
+            if (names.Count == 0)
+            {
+                var items = handlingDoc.Descendants("Item").Count();
+                if (items > 0)
+                {
+                    report.Error("VF-VAL-317",
+                        "handling.meta has handling items but no handlingName.");
+                    clean = false;
+                }
+            }
+            else if (!names.Contains(modelName, StringComparer.OrdinalIgnoreCase))
             {
                 report.Error("VF-VAL-317", $"handling.meta has no entry for '{modelName}'.");
                 clean = false;

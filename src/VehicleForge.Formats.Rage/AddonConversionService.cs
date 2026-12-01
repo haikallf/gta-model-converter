@@ -85,17 +85,41 @@ public sealed class AddonConversionService
             enhancedResult.YftPath);
 
         // 3. Metas: read the SA vehicle, its handling entry, generate from templates.
+        //    The game-proven route (D42): the add-on keeps the STOCK handling of
+        //    the template vehicle (stock handling id in vehicles.meta, empty
+        //    handling.meta) — the custom SA handling conversion is opt-in via
+        //    --sa-handling, because a custom handling entry is a new
+        //    game-side code path that could crash the game.
         var vehicle = new Vehicle { Name = modelName };
-        var saHandling = saHandlingCfg is { Length: > 0 } && File.Exists(saHandlingCfg)
-            ? SaHandlingParser.Find(saHandlingCfg, Path.GetFileNameWithoutExtension(dffPath), report)
-            : null;
+        var useSaHandling = saHandlingCfg is { Length: > 0 } && File.Exists(saHandlingCfg);
+        SaHandlingEntry? saHandling = null;
+        if (useSaHandling)
+        {
+            saHandling = SaHandlingParser.Find(saHandlingCfg!, Path.GetFileNameWithoutExtension(dffPath), report);
+            if (saHandling is null)
+            {
+                report.Warn("VF-HND-303",
+                    $"No SA handling entry for '{Path.GetFileNameWithoutExtension(dffPath)}' in '{saHandlingCfg}'; " +
+                    "the add-on keeps the stock handling of the template vehicle.");
+            }
+        }
+
+        var stockHandlingId = Path.GetFileNameWithoutExtension(templateYft!);
+        var stockMakeName = stockHandlingId;
 
         var generator = new VehicleMetaGenerator();
-        var metas = generator.Generate(vehicle, modelName, saHandling, profile ?? "car-2door", report);
+        var metas = generator.Generate(
+            vehicle, modelName, saHandling, profile ?? "car-2door", report,
+            stockHandlingId: saHandling is null ? stockHandlingId : null,
+            stockMakeName: saHandling is null ? stockMakeName : null);
 
-        if (!MetaValidator.Validate(metas, modelName, report))
+        if (!MetaValidator.Validate(metas, modelName, report,
+            stockHandlingIds: saHandling is null ? new[] { stockHandlingId } : Array.Empty<string>()))
         {
-            throw new InvalidDataException("The generated metas failed validation; the pack was not built.");
+            var errors = string.Join("; ", report.Entries
+                .Where(e => e.Severity == Severity.Error)
+                .Select(e => $"{e.Code}: {e.Message}"));
+            throw new InvalidDataException($"The generated metas failed validation: {errors}");
         }
 
         // 4. Pack: Enhanced yft (+ ytd + _hi when present) into the dlc.rpf.

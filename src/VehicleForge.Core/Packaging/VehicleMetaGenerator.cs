@@ -57,12 +57,19 @@ public sealed class VehicleMetaGenerator
     /// carcols.meta, vehiclelayouts.meta, dlctext.meta, contentunlocks.meta,
     /// shop_vehicle.meta. The SA handling entry may be null (defaults only).
     /// </summary>
+    /// <param name="saHandling">
+    /// The SA handling entry. When null, the vehicle keeps the stock handling
+    /// of the template vehicle (the game-proven route: a stock handling id in
+    /// vehicles.meta and an empty handling.meta) — see D42.
+    /// </param>
     public Dictionary<string, string> Generate(
         Vehicle vehicle,
         string modelName,
         SaHandlingEntry? saHandling,
         string profile,
-        Report report)
+        Report report,
+        string? stockHandlingId = null,
+        string? stockMakeName = null)
     {
         ArgumentNullException.ThrowIfNull(vehicle);
 
@@ -71,8 +78,8 @@ public sealed class VehicleMetaGenerator
         var layout = ProfileLayouts.TryGetValue(profile, out var l) ? l : "LAYOUT_STANDARD";
         var seats = LayoutSeats.TryGetValue(layout, out var s) ? s : 2;
 
-        result["vehicles.meta"] = GenerateVehiclesMeta(modelName, layout, seats, report);
-        result["handling.meta"] = GenerateHandlingMeta(modelName, saHandling, report);
+        result["vehicles.meta"] = GenerateVehiclesMeta(modelName, layout, seats, stockHandlingId, stockMakeName, report);
+        result["handling.meta"] = GenerateHandlingMeta(modelName, saHandling, report, stockHandlingId);
         result["carvariations.meta"] = SubstituteModel(GenerateCarvariationsMeta(modelName, vehicle, report), modelName);
         result["carcols.meta"] = SubstituteModel(GenerateCarcolsMeta(modelName, report), modelName);
         result["vehiclelayouts.meta"] = LoadTemplate("vehiclelayouts.meta");
@@ -98,13 +105,30 @@ public sealed class VehicleMetaGenerator
         return File.ReadAllText(path);
     }
 
-    private string GenerateVehiclesMeta(string modelName, string layout, int seats, Report report)
+    private string GenerateVehiclesMeta(
+        string modelName, string layout, int seats, string? stockHandlingId, string? stockMakeName, Report report)
     {
         var t = LoadTemplate("vehicles.meta");
         t = t.Replace("{{MODEL}}", modelName);
         t = t.Replace("{{LAYOUT}}", layout);
-        t = t.Replace("{{HANDLING_ID}}", modelName);
-        t = t.Replace("{{GAME_NAME}}", char.ToUpperInvariant(modelName[0]) + modelName[1..]);
+
+        // The handling id: the stock vehicle's handling when the template
+        // provides one (game-proven route), otherwise the add-on's own entry.
+        t = t.Replace("{{HANDLING_ID}}", string.IsNullOrWhiteSpace(stockHandlingId) ? modelName : stockHandlingId);
+
+        t = t.Replace("{{GAME_NAME}}", string.IsNullOrWhiteSpace(stockMakeName)
+            ? char.ToUpperInvariant(modelName[0]) + modelName[1..]
+            : stockMakeName);
+
+        // The make name: the stock make when known (the game-proven route),
+        // otherwise the model's own name.
+        t = t.Replace("{{MAKE_NAME}}", string.IsNullOrWhiteSpace(stockMakeName) ? char.ToUpperInvariant(modelName[0]) + modelName[1..] : stockMakeName);
+
+        // The cover bound offsets: the stock vehicle's info when known.
+        t = t.Replace("{{COVER_OFFSETS}}", string.IsNullOrWhiteSpace(stockHandlingId)
+            ? string.Empty
+            : $"{stockHandlingId}_COVER_OFFSET_INFO");
+
         t = t.Replace("{{SEATS}}", seats.ToString(System.Globalization.CultureInfo.InvariantCulture));
         report.Info("VF-MET-100", $"Generated vehicles.meta for '{modelName}' (layout {layout}, {seats} seats).");
         return t;
@@ -134,20 +158,38 @@ public sealed class VehicleMetaGenerator
     }
 
     /// <summary>Generates handling.meta from a parsed SA entry (conversion table in 03-format-reference).</summary>
-    private string GenerateHandlingMeta(string modelName, SaHandlingEntry? sa, Report report)
+    /// <param name="sa">
+    /// The SA handling entry. When null, the vehicle keeps the stock handling
+    /// of the template vehicle: vehicles.meta then names the stock handling id
+    /// and handling.meta stays the empty container (the game-proven route, D42).
+    /// </param>
+    /// <param name="stockHandlingId">
+    /// The stock vehicle whose handling the add-on reuses. When set and no SA
+    /// entry exists, handling.meta is left empty.
+    /// </param>
+    private string GenerateHandlingMeta(string modelName, SaHandlingEntry? sa, Report report, string? stockHandlingId)
     {
         var t = LoadTemplate("handling.meta");
 
         if (sa is null)
         {
-            // No SA entry: emit a safe default handling item for the model.
+            if (!string.IsNullOrWhiteSpace(stockHandlingId))
+            {
+                // Game-proven route: the add-on reuses the stock handling entry,
+                // so handling.meta carries no item of its own.
+                t = t.Replace("{{ITEM}}", "    <!-- Add your car handling here -->");
+                report.Info("VF-HND-301",
+                    $"The add-on reuses the stock handling '{stockHandlingId}'; handling.meta is empty.");
+                return t;
+            }
+
+            // No SA entry and no stock handling: emit a safe default item.
             t = t.Replace("{{ITEM}}", BuildDefaultHandlingItem(modelName));
             report.Warn("VF-HND-302",
                 $"No SA handling entry for '{modelName}'; handling.meta uses template defaults. " +
                 "Verify handling in-game.");
             return t;
         }
-
         static string V(decimal value) =>
             value.ToString("0.000000", System.Globalization.CultureInfo.InvariantCulture);
 

@@ -48,6 +48,27 @@ namespace GtaAssetConverter.Spikes
                 Console.WriteLine($"{fe.Path} -> {dest} ({data.Length} B)");
                 n++;
             }
+
+            // Nested RPFs (e.g. vehicles.rpf): extract from the children too
+            // (the parent scan already scanned them).
+            foreach (var child in rpf.Children)
+            {
+                foreach (var entry in child.AllEntries)
+                {
+                    var fe = entry as RpfFileEntry;
+                    if (fe == null) continue;
+                    if (!fe.NameLower.EndsWith(filter)) continue;
+
+                    var data = rpf.ExtractFile(fe);
+                    if (data == null) { Console.Error.WriteLine($"extract failed: {fe.Path}"); continue; }
+
+                    var dest = Path.Combine(outdir, fe.Path.Replace('\\', '_'));
+                    File.WriteAllBytes(dest, data);
+                    Console.WriteLine($"{fe.Path} -> {dest} ({data.Length} B)");
+                    n++;
+                }
+            }
+
             Console.WriteLine($"extracted {n} file(s) matching '{filter}'");
             return 0;
         }

@@ -152,6 +152,36 @@ namespace GtaAssetConverter.Spikes
                             return 0;
                         }
 
+            // --body: render the whole vehicle body (the fragment's main
+            // drawable). This is the decisive "does the car draw" check
+            // (the CodeWalker dev46 GUI cannot read Enhanced/Gen9 files).
+            if (args.Contains("--body"))
+            {
+                var main = frag?.Drawable;
+                if (main?.AllModels == null || main.AllModels.Length == 0)
+                {
+                    Console.Error.WriteLine("no main drawable");
+                    return 1;
+                }
+
+                Console.WriteLine($"main drawable with {main.AllModels.Length} models");
+                foreach (var model in main.AllModels)
+                {
+                    foreach (var geom in model?.Geometries ?? Array.Empty<DrawableGeometry>())
+                    {
+                        var shaderId = geom.ShaderID;
+                        var shader = shaderId < shaders.Length ? shaders[shaderId] : null;
+                        var diffuse = shader?.ParametersList?.Parameters?
+                            .Select(p => p.Data as TextureBase).FirstOrDefault(t => t != null)?.Name;
+                        Console.WriteLine($"  geom verts={geom.VerticesCount} idx={geom.IndicesCount} shaderId={shaderId} shader={shader?.Name} diffuse={diffuse}");
+                    }
+                }
+
+                Render(main, shaders, textures, outPath, axis, cull);
+                Console.WriteLine($"wrote {outPath}");
+                return 0;
+            }
+
             // The wheel child: the physics child whose drawable has geometry.
             foreach (var lod in new[] { frag?.PhysicsLODGroup?.PhysicsLOD1, frag?.PhysicsLODGroup?.PhysicsLOD2, frag?.PhysicsLODGroup?.PhysicsLOD3 })
             {

@@ -96,7 +96,7 @@ public static class Program
         var convertOverridesOption = new Option<string?>("--overrides", "Per-model frame overrides JSON (SA -> Legacy only)");
         var convertNameOption = new Option<string?>("--name", "Output file name (SA -> Legacy only); addon mode: the model name");
         var convertRpfOption = new Option<bool>("--rpf", "Addon mode: build the dlc.rpf (on by default; off writes a loose pack folder)");
-        var convertHandlingOption = new Option<string?>("--handling", "Addon mode: path to the SA handling.cfg (default: <SA install>\\data\\handling.cfg)");
+        var convertHandlingOption = new Option<string?>("--handling", "Addon mode: path to the SA handling.cfg; converts the SA handling into handling.meta (default: reuse the stock handling of the template vehicle)");
         var convertInstallOption = new Option<bool>("--install", "Addon mode: also register the pack in the loader's dlclist.xml (the copy step stays manual)");
         convertCommand.AddArgument(convertFileArg);
         convertCommand.AddOption(convertToOption);
@@ -548,18 +548,13 @@ public static class Program
             ? modelName
             : "vf_" + modelName;
 
-        // SA handling.cfg: default to the configured SA install.
-        if (handlingCfg is null)
+        // The stock handling route is the default (game-proven): the add-on
+        // reuses the template vehicle's handling. --handling opts into the SA
+        // handling.cfg conversion (a new game-side code path).
+        if (handlingCfg is { Length: > 0 } && !File.Exists(handlingCfg))
         {
-            var sa = Settings.Load().SaPath;
-            if (sa is { Length: > 0 })
-            {
-                var candidate = Path.Combine(sa, "data", "handling.cfg");
-                if (File.Exists(candidate))
-                {
-                    handlingCfg = candidate;
-                }
-            }
+            Console.Error.WriteLine($"error: the SA handling.cfg '{handlingCfg}' does not exist.");
+            return 1;
         }
 
         var templateYft = target is { Length: > 0 } ? FindTemplateYft(target) : FindTemplateYft("sultan");
