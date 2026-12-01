@@ -621,9 +621,54 @@ public static class Program
         return report.HasErrors ? 2 : 0;
     }
 
-    /// <summary>Finds a template .yft: a full path, else stock spikes files.</summary>
-    private static string? FindTemplateYft(string target)
+    /// <summary>M7 task 1: SA .dff → V Legacy → Enhanced, one command.</summary>
+    private static int RunConvertSaToEnhanced(
+        string file, string outDir, string? target, string? profile, string? overrides,
+        string? outputName, string? reportPath, bool verbose, Report report)
     {
+        var templateName = string.IsNullOrWhiteSpace(target) ? "sultan" : target;
+        var templatePath = FindTemplateYft(templateName);
+        if (templatePath is null)
+        {
+            Console.Error.WriteLine(
+                $"error: template YFT '{templateName}.yft' not found. Place it in spikes\\out or pass --target with a full path.");
+            return 1;
+        }
+
+        var service = new VehicleForge.Formats.Rage.SaToEnhancedConversionService();
+        var result = service.Convert(file, outDir, templatePath, profile, overrides, report, outputName, verbose);
+
+        Console.Out.WriteLine($"converted: {result.YftPath}");
+        if (result.YtdPath is not null)
+        {
+            Console.Out.WriteLine($"converted: {result.YtdPath}");
+        }
+
+        Console.Out.WriteLine($"template:  {templatePath}");
+        Console.Out.WriteLine($"pipeline:  {string.Join(" -> ", result.PipelineLog)}");
+        Console.Out.WriteLine($"compare:   {result.Comparison.PassCount} checks passed, {result.Comparison.FailCount} failed");
+        foreach (var failure in result.Comparison.Failures)
+        {
+            Console.Out.WriteLine($"  FAIL {failure}");
+        }
+
+        Console.Out.WriteLine("enhanced input checks:");
+        foreach (var check in result.EnhancedChecks)
+        {
+            Console.Out.WriteLine($"  {check}");
+        }
+
+        foreach (var entry in report.Entries.Where(e => e.Severity == Core.Reporting.Severity.Warning))
+        {
+            Console.Out.WriteLine($"  warn {entry.Code}: {entry.Message}");
+        }
+
+        WriteReport(reportPath, report);
+        return result.Comparison.IsClean && !report.HasErrors ? 0 : 2;
+    }
+
+    /// <summary>Finds a template .yft: a full path, else stock spikes files.</summary>
+    private static string? FindTemplateYft(string target)    {
         if (File.Exists(target))
         {
             return target;
@@ -670,16 +715,22 @@ public static class Program
                     reportPath, verbose, rpf, handlingCfg, install, report);
             }
 
-            // SA -> Legacy: a .dff input with --to legacy.
+            // SA -> Legacy: a .dff input with --to legacy, or the M7 chained
+            // SA -> Enhanced route (SA -> Legacy -> Enhanced, task 1 / D9).
             if (file.EndsWith(".dff", StringComparison.OrdinalIgnoreCase))
             {
-                if (!string.Equals(to, "legacy", StringComparison.OrdinalIgnoreCase))
+                if (string.Equals(to, "legacy", StringComparison.OrdinalIgnoreCase))
                 {
-                    Console.Error.WriteLine("error: a .dff input needs --to legacy.");
-                    return 1;
+                    return RunConvertSaToLegacy(file, outDir, target, profile, overrides, outputName, reportPath, verbose, report);
                 }
 
-                return RunConvertSaToLegacy(file, outDir, target, profile, overrides, outputName, reportPath, verbose, report);
+                if (string.Equals(to, "enhanced", StringComparison.OrdinalIgnoreCase))
+                {
+                    return RunConvertSaToEnhanced(file, outDir, target, profile, overrides, outputName, reportPath, verbose, report);
+                }
+
+                Console.Error.WriteLine("error: a .dff input needs --to legacy or --to enhanced.");
+                return 1;
             }
 
             if (!string.Equals(to, "enhanced", StringComparison.OrdinalIgnoreCase))
