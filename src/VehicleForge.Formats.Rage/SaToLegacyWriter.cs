@@ -92,7 +92,10 @@ public sealed class SaToLegacyWriter
         File.WriteAllBytes(yftPath, yftBytes);
         report.Info("VF-SAW-310", $"Wrote {yftBytes.Length} bytes to '{yftPath}' ({skeleton.Bones?.Items?.Length ?? 0} bones, {shaderCount} shaders).", yftPath);
 
-        // 7. The .ytd: build a fresh dictionary from the IR textures.
+        // 7. The .ytd: build a fresh dictionary from the IR textures. The neutral
+        //    normal/spec maps are added first: the shaders that carry an SA diffuse
+        //    point at them instead of the V body maps.
+        EnsureNeutralTextures(vehicle, report);
         string? ytdPath = null;
         if (vehicle.Textures.Count > 0)
         {
@@ -735,7 +738,78 @@ public sealed class SaToLegacyWriter
     private static bool UsesSaDiffuse(string role) =>
         role.Equals("vehicle_mesh", StringComparison.OrdinalIgnoreCase)
         || role.Equals("vehicle_lightsemissive", StringComparison.OrdinalIgnoreCase)
-        || role.Equals("vehicle_interior2", StringComparison.OrdinalIgnoreCase);
+        || role.Equals("vehicle_interior2", StringComparison.OrdinalIgnoreCase)
+        || role.Equals("vehicle_tire", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// The texture parameter slots that carry a normal / specular / detail map. SA models
+    /// have no normal maps, so a shader cloned for an SA diffuse must not keep the V body
+    /// maps: they are laid out for V's UVs and turn the SA surfaces into speckled
+    /// reflective noise (verified M5). They are replaced by the neutral maps below.
+    ///
+    /// The hashes are CodeWalker's shader parameter hashes (from its ShaderParamNames
+    /// enum, verified against the stock sultan's vehicle shaders):
+    ///   4059966321 DiffuseSampler, 1186448975 the normal/bump map,
+    ///   1619499462 the specular map, 2124031998 the mud/dirt map.
+    /// </summary>
+    private const uint ParamDiffuse = 4059966321;
+    private const uint ParamNormal = 1186448975;
+    private const uint ParamSpec = 1619499462;
+
+    private const string NeutralNormalName = "vf_neutral_normal";
+    private const string NeutralSpecName = "vf_neutral_spec";
+
+    /// <summary>
+    /// Neutral maps written into the YTD so a shader with an SA diffuse has no body
+    /// normal/spec maps: the normal is flat (128,128,255) and the spec is matte grey.
+    /// </summary>
+    private static void EnsureNeutralTextures(Vehicle vehicle, Report report)
+    {
+        if (vehicle.Textures.Any(t => t.Name.Equals(NeutralNormalName, StringComparison.OrdinalIgnoreCase)))
+        {
+            return;
+        }
+
+        // Flat tangent-space normal: (0.5, 0.5, 1.0).
+        var normal = new byte[8 * 8 * 4];
+        for (var i = 0; i < 8 * 8; i++)
+        {
+            normal[i * 4] = 128;
+            normal[i * 4 + 1] = 128;
+            normal[i * 4 + 2] = 255;
+            normal[i * 4 + 3] = 255;
+        }
+
+        // Matte specular.
+        var spec = new byte[8 * 8 * 4];
+        for (var i = 0; i < 8 * 8; i++)
+        {
+            spec[i * 4] = 64;
+            spec[i * 4 + 1] = 64;
+            spec[i * 4 + 2] = 64;
+            spec[i * 4 + 3] = 255;
+        }
+
+        vehicle.AddTexture(new IrTexture
+        {
+            Name = NeutralNormalName,
+            Width = 8,
+            Height = 8,
+            Format = VehicleForge.Core.Ir.TextureFormat.Rgba8,
+            Pixels = normal,
+            IsGenerated = true,
+        });
+        vehicle.AddTexture(new IrTexture
+        {
+            Name = NeutralSpecName,
+            Width = 8,
+            Height = 8,
+            Format = VehicleForge.Core.Ir.TextureFormat.Rgba8,
+            Pixels = spec,
+            IsGenerated = true,
+        });
+        report.Info("VF-SAW-318", "Added the neutral normal/spec maps for the SA surfaces.");
+    }
 
     private static void AssignGeometries(DrawableModel target, List<DrawableGeometry> geometries)
     {
@@ -1354,7 +1428,6 @@ public sealed class SaToLegacyWriter
         var templateHashes = template.ParametersList?.Hashes ?? [];
         var parameters = new ShaderParameter[templateParams.Length];
         var hashes = (MetaName[])templateHashes.Clone();
-        var swapped = false;
         for (var i = 0; i < templateParams.Length; i++)
         {
             var p = templateParams[i];
@@ -1367,16 +1440,35 @@ public sealed class SaToLegacyWriter
                 Data = p.Data,
             };
 
-            // Texture parameters: the first one is the diffuse sampler on every vehicle shader we
-            // clone (mesh, interior, lights, glass); swap it to the SA texture name.
+            // Texture parameters: the diffuse sampler (param hash 4059966321) takes the SA
+            // texture. The normal and specular maps are replaced with the neutral ones:
+            // SA surfaces have no normal maps, and V's body maps on SA UVs render as
+            // speckled reflective noise (verified M5).
             if (p.DataType == 0 && p.Data is TextureBase tex)
             {
-                var swap = !swapped && diffuseTexture is { Length: > 0 };
-                swapped = true;
+                var paramHash = hashes.Length > i ? (uint)hashes[i] : 0u;
+                var swap = paramHash == ParamDiffuse && diffuseTexture is { Length: > 0 };
+
+                var replacement = tex.Name;
+                var replacementHash = tex.NameHash;
+                if (!swap && diffuseTexture is { Length: > 0 })
+                {
+                    if (paramHash == ParamNormal)
+                    {
+                        replacement = NeutralNormalName;
+                        replacementHash = JenkHash.GenHash(replacement);
+                    }
+                    else if (paramHash == ParamSpec)
+                    {
+                        replacement = NeutralSpecName;
+                        replacementHash = JenkHash.GenHash(replacement);
+                    }
+                }
+
                 copy.Data = new TextureBase
                 {
-                    Name = swap ? diffuseTexture! : tex.Name,
-                    NameHash = swap ? JenkHash.GenHash(diffuseTexture!) : tex.NameHash,
+                    Name = swap ? diffuseTexture! : replacement,
+                    NameHash = swap ? JenkHash.GenHash(diffuseTexture!) : replacementHash,
                     UsageData = tex.UsageData,
                     ExtraFlags = tex.ExtraFlags,
                 };
@@ -1543,4 +1635,7 @@ public sealed class SaToLegacyWriter
     }
 }
 #endif
+
+
+
 
