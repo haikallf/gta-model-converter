@@ -569,6 +569,30 @@ public sealed class SaToLegacyWriter
         drawable.DrawableModels?.VLow,
     ];
 
+    /// <summary>M7 task 3: decimate the placed meshes for a lower LOD level.</summary>
+    private static List<PlacedMesh> DecimatePlaced(List<PlacedMesh> placed, float ratio, Report report)
+    {
+        var decimated = new List<PlacedMesh>(placed.Count);
+        foreach (var entry in placed)
+        {
+            var target = Math.Max(4, (int)(entry.Mesh.Indices.Count / 3 * ratio));
+            var lodMesh = QuadricDecimator.Decimate(entry.Mesh, target);
+            decimated.Add(entry with { Mesh = lodMesh });
+        }
+
+        report.Info("VF-LOD-301",
+            $"LOD geometry decimated to {ratio:P0} of High ({placed.Sum(p => p.Mesh.Indices.Count / 3)} -> {decimated.Sum(p => p.Mesh.Indices.Count / 3)} triangles).");
+        return decimated;
+    }
+
+    /// <summary>Triangle budget per LOD level (High=1, Med~0.6, Low~0.3, VLow~0.12).</summary>
+    private static float LodTriangleRatio(int lodIndex) => lodIndex switch
+    {
+        1 => 0.6f,
+        2 => 0.3f,
+        _ => 0.12f,
+    };
+
     private static DrawableModel? PickTargetModel(DrawableModel[]? models) =>
         models?.FirstOrDefault(m => m?.Geometries is not null && m.BoneIndex == 0)
         ?? models?.FirstOrDefault(m => m?.Geometries is not null);
@@ -662,8 +686,15 @@ public sealed class SaToLegacyWriter
                 continue;
             }
 
+            // M7 task 3: lower LODs carry DECIMATED geometry (quadric error
+            // metrics), not the High meshes repeated. Budget per LOD level
+            // from the High triangle count (V ratios ~60%/30%/12%).
+            var lodMeshes = lodIndex == 0
+                ? placed
+                : DecimatePlaced(placed, LodTriangleRatio(lodIndex), report);
+
             var newGeometries = new List<DrawableGeometry>();
-            foreach (var group in placed.GroupBy(p => p.Mesh.MaterialIndex).OrderBy(g => g.Key))
+            foreach (var group in lodMeshes.GroupBy(p => p.Mesh.MaterialIndex).OrderBy(g => g.Key))
             {
                 var shaderName = ShaderRoleOf(vehicle, group.Key);
                 var template = FindByShaderName(templateByShader, shaderName) ?? fallbackTemplate;
