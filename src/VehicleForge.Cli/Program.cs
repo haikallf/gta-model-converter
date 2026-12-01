@@ -97,6 +97,7 @@ public static class Program
         var convertNameOption = new Option<string?>("--name", "Output file name (SA -> Legacy only); addon mode: the model name");
         var convertRpfOption = new Option<bool>("--rpf", "Addon mode: build the dlc.rpf (on by default; off writes a loose pack folder)");
         var convertHandlingOption = new Option<string?>("--handling", "Addon mode: path to the SA handling.cfg; converts the SA handling into handling.meta (default: reuse the stock handling of the template vehicle)");
+        var convertCarcolsOption = new Option<string?>("--carcols", "Addon mode: path to the SA carcols.dat; converts the SA colour pairs into carvariations.meta (default: the template's colour items)");
         var convertInstallOption = new Option<bool>("--install", "Addon mode: also register the pack in the loader's dlclist.xml (the copy step stays manual)");
         convertCommand.AddArgument(convertFileArg);
         convertCommand.AddOption(convertToOption);
@@ -108,6 +109,7 @@ public static class Program
         convertCommand.AddOption(convertNameOption);
         convertCommand.AddOption(convertRpfOption);
         convertCommand.AddOption(convertHandlingOption);
+        convertCommand.AddOption(convertCarcolsOption);
         convertCommand.AddOption(convertInstallOption);
         convertCommand.AddOption(reportOption);
         convertCommand.AddOption(verboseOption);
@@ -124,10 +126,11 @@ public static class Program
             var name = p.GetValueForOption(convertNameOption);
             var rpf = p.GetValueForOption(convertRpfOption);
             var handling = p.GetValueForOption(convertHandlingOption);
+            var carcols = p.GetValueForOption(convertCarcolsOption);
             var install = p.GetValueForOption(convertInstallOption);
             var reportPath = p.GetValueForOption(reportOption);
             var verbose = p.GetValueForOption(verboseOption);
-            ctx.ExitCode = RunConvert(file, to, mode, target, outDir, profile, overrides, name, reportPath, verbose, rpf, handling, install);
+            ctx.ExitCode = RunConvert(file, to, mode, target, outDir, profile, overrides, name, reportPath, verbose, rpf, handling, install, carcols);
         });
 
         // pack (build an Enhanced add-on for the onigiri loader)
@@ -524,7 +527,7 @@ public static class Program
     private static int RunConvertAddon(
         string file, string outDir, string? target, string? profile, string? overrides,
         string? modelName, string? reportPath, bool verbose, bool rpf,
-        string? handlingCfg, bool install, Report report)
+        string? handlingCfg, bool install, string? carcolsPath, Report report)
     {
         if (!file.EndsWith(".dff", StringComparison.OrdinalIgnoreCase))
         {
@@ -557,6 +560,12 @@ public static class Program
             return 1;
         }
 
+        if (carcolsPath is { Length: > 0 } && !File.Exists(carcolsPath))
+        {
+            Console.Error.WriteLine($"error: the SA carcols.dat '{carcolsPath}' does not exist.");
+            return 1;
+        }
+
         var templateYft = target is { Length: > 0 } ? FindTemplateYft(target) : FindTemplateYft("sultan");
         if (templateYft is null)
         {
@@ -567,7 +576,7 @@ public static class Program
         var service = new AddonConversionService();
         var result = service.Convert(
             file, outDir, modelName, packName, profile, overrides, templateYft, handlingCfg,
-            install, report, verbose);
+            install, report, carcolsPath, verbose);
 
         Console.Out.WriteLine($"model:     {result.ModelName} (spawn by this name)");
         Console.Out.WriteLine($"pack:      {result.DlcRpfPath}");
@@ -691,7 +700,7 @@ public static class Program
     private static int RunConvert(
         string file, string to, string mode, string? target, string outDir, string? profile,
         string? overrides, string? outputName, string? reportPath, bool verbose,
-        bool rpf = true, string? handlingCfg = null, bool install = false)
+        bool rpf = true, string? handlingCfg = null, bool install = false, string? carcolsPath = null)
     {
         var report = new Report();
         try
@@ -712,7 +721,7 @@ public static class Program
             if (string.Equals(mode, "addon", StringComparison.OrdinalIgnoreCase))
             {
                 return RunConvertAddon(file, outDir, target, profile, overrides, outputName,
-                    reportPath, verbose, rpf, handlingCfg, install, report);
+                    reportPath, verbose, rpf, handlingCfg, install, carcolsPath, report);
             }
 
             // SA -> Legacy: a .dff input with --to legacy, or the M7 chained

@@ -40,6 +40,7 @@ public sealed class AddonConversionService
         string? saHandlingCfg,
         bool install,
         Report report,
+        string? saCarColsPath = null,
         bool verbose = false)
     {
         ArgumentNullException.ThrowIfNull(dffPath);
@@ -111,11 +112,19 @@ public sealed class AddonConversionService
         var stockHandlingId = Path.GetFileNameWithoutExtension(templateYft!);
         var stockMakeName = stockHandlingId;
 
+        // M7 task 7 (paint finishing): SA carcols colours, opt-in via --carcols
+        // (the SA install's data\carcols.dat). Fallback: the template's proven
+        // colour items stay.
+        var saColours = saCarColsPath is { Length: > 0 }
+            ? SaCarColsParser.Find(saCarColsPath, Path.GetFileNameWithoutExtension(dffPath), report)
+            : null;
+
         var generator = new VehicleMetaGenerator();
         var metas = generator.Generate(
             vehicle, modelName, saHandling, profile ?? "car-2door", report,
             stockHandlingId: saHandling is null ? stockHandlingId : null,
-            stockMakeName: saHandling is null ? stockMakeName : null);
+            stockMakeName: saHandling is null ? stockMakeName : null,
+            saColours: saColours);
 
         if (!MetaValidator.Validate(metas, modelName, report,
             stockHandlingIds: saHandling is null ? new[] { stockHandlingId } : Array.Empty<string>()))

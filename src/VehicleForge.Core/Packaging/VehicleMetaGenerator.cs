@@ -69,7 +69,8 @@ public sealed class VehicleMetaGenerator
         string profile,
         Report report,
         string? stockHandlingId = null,
-        string? stockMakeName = null)
+        string? stockMakeName = null,
+        SaCarColours? saColours = null)
     {
         ArgumentNullException.ThrowIfNull(vehicle);
 
@@ -80,7 +81,7 @@ public sealed class VehicleMetaGenerator
 
         result["vehicles.meta"] = GenerateVehiclesMeta(modelName, layout, seats, stockHandlingId, stockMakeName, report);
         result["handling.meta"] = GenerateHandlingMeta(modelName, saHandling, report, stockHandlingId);
-        result["carvariations.meta"] = SubstituteModel(GenerateCarvariationsMeta(modelName, vehicle, report), modelName);
+        result["carvariations.meta"] = SubstituteModel(GenerateCarvariationsMeta(modelName, vehicle, report, saColours), modelName);
         result["carcols.meta"] = SubstituteModel(GenerateCarcolsMeta(modelName, report), modelName);
         result["vehiclelayouts.meta"] = LoadTemplate("vehiclelayouts.meta");
         result["dlctext.meta"] = GenerateDlctextMeta(modelName, report);
@@ -140,10 +141,40 @@ public sealed class VehicleMetaGenerator
         return t;
     }
 
-    private string GenerateCarvariationsMeta(string modelName, Vehicle vehicle, Report report)
+    private string GenerateCarvariationsMeta(string modelName, Vehicle vehicle, Report report, SaCarColours? saColours)
     {
         var t = LoadTemplate("carvariations.meta");
         t = t.Replace("{{MODEL}}", modelName);
+
+        // M7 task 7 (paint finishing): substitute the SA vehicle's colour
+        // pairs into the first colour items. Each V colour item has 4 indices
+        // (primary, secondary, pearl, wheel); SA pairs fill the first two,
+        // the wheel keeps the proven 156 and the pearl the pair's secondary
+        // (a mild pearlescent default) — conservative choices.
+        if (saColours is { Pairs.Count: > 0 } colours)
+        {
+            var substituted = 0;
+            var pattern = new System.Text.RegularExpressions.Regex(
+                @"<indices content=""char_array"">\s*\r?\n\s*(\d+)\r?\n\s*(\d+)\r?\n\s*(\d+)\r?\n\s*(\d+)\r?\n\s*</indices>");
+            var index = 0;
+            t = pattern.Replace(t, match =>
+            {
+                if (index >= colours.Pairs.Count)
+                {
+                    return match.Value; // keep the template's proven colours
+                }
+
+                var (primary, secondary) = colours.Pairs[index++];
+                substituted++;
+                return match.Groups[1].Success
+                    ? $"<indices content=\"char_array\">\n            {primary}\n            {secondary}\n            {secondary}\n            156\n          </indices>"
+                    : match.Value;
+            });
+
+            report.Info("VF-MET-104",
+                $"Paint finishing: {substituted} carvariations colour item(s) set from the SA carcols pairs.");
+        }
+
         report.Info("VF-MET-101", $"Generated carvariations.meta for '{modelName}'.");
         return t;
     }
