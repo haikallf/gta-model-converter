@@ -19,19 +19,30 @@ public sealed class InteriorTemplateStep : ITransformStep
 
     public Vehicle Apply(Vehicle vehicle, TransformContext context, Report report)
     {
-        // Off-switch (settings "interior": auto/on/off) so a bad placement can be
-        // bisected without a rebuild. "auto" keeps the heuristic default.
+        // Feature flag (settings "interior": on/off/auto). Only "on" generates
+        // the placeholder: SA cars bake their seats into the chassis mesh, so
+        // the placeholder duplicated them and, mispositioned, sat on the
+        // windscreen (game test 2026-12-02). "auto"/"off" skip it.
         var setting = context.Settings.Interior;
-        if (string.Equals(setting, "off", StringComparison.OrdinalIgnoreCase))
+        if (!string.Equals(setting, "on", StringComparison.OrdinalIgnoreCase))
         {
-            report.Info("VF-INT-304", "Placeholder interior disabled (setting interior=off).");
+            report.Info("VF-INT-304", $"Placeholder interior not generated (setting interior={setting}).");
             return vehicle;
         }
 
-        // Only when the source has no interior of its own.
+        // Only when the source has no interior of its own. The role check alone is
+        // not enough: SA cars bake the seats into the chassis mesh with a shared
+        // texture ("vehiclegeneric256"), so the material role is Generic/Paint
+        // and the placeholder duplicated the real seats (game test 2026-12-02).
+        // The name heuristic covers both cases.
+        var meshMaterialIndexes = vehicle.Parts.SelectMany(p => p.Meshes)
+            .Select(m => m.MaterialIndex)
+            .Where(i => i >= 0 && i < vehicle.Materials.Count)
+            .ToHashSet();
         var hasInterior = vehicle.Parts.Any(p => p.SemanticTag is SemanticTag.Interior)
-            || vehicle.Materials.Any(m => m.Role == MaterialRole.Interior
-                && vehicle.Parts.SelectMany(x => x.Meshes).Any(mesh => mesh.MaterialIndex == vehicle.Materials.IndexOf(m)));
+            || vehicle.Materials.Any(m =>
+                (m.Role == MaterialRole.Interior || LooksInterior(m))
+                && meshMaterialIndexes.Contains(vehicle.Materials.IndexOf(m)));
         if (hasInterior)
         {
             report.Info("VF-INT-301", "The SA source has interior meshes; no placeholder interior generated.");
@@ -113,6 +124,21 @@ public sealed class InteriorTemplateStep : ITransformStep
         report.Info("VF-INT-303",
             $"Generated a placeholder interior: {generated} part(s) (2 seats, dashboard, steering wheel), bound to the seat/steering bones.");
         return vehicle;
+    }
+
+    /// <summary>
+    /// An interior-ish material by name: SA interior textures ("banshee92interior128",
+    /// "vehiclesteering128") sit on the chassis mesh, so the material role alone does
+    /// not reveal that the car already has an interior.
+    /// </summary>
+    private static bool LooksInterior(Material material)
+    {
+        var name = (material.Textures.Diffuse ?? material.Name).ToLowerInvariant();
+        return name.Contains("interior", StringComparison.Ordinal)
+            || name.Contains("steering", StringComparison.Ordinal)
+            || name.Contains("dashboard", StringComparison.Ordinal)
+            || name.Contains("dial", StringComparison.Ordinal)
+            || name.Contains("seat", StringComparison.Ordinal);
     }
 
     /// <summary>A bone for the part to bind to: reuse the SA bone if present, else the V bone name by convention.</summary>

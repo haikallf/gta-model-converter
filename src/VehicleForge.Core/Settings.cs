@@ -25,8 +25,14 @@ public sealed class Settings
     public string Glass { get; set; } = "auto";
 
     /// <summary>UI theme: dark or light. Empty means "follow Windows".</summary>
-    /// <summary>M7: generate a placeholder interior when the SA source has none (auto/on/off).</summary>
-    public string Interior { get; set; } = "auto";
+    /// <summary>
+    /// M7: generate a placeholder interior when the SA source has none (auto/on/off).
+    /// Default off: SA cars bake their seats and dashboard into the chassis mesh,
+    /// so the placeholder duplicated them and, mispositioned, sat on the
+    /// windscreen (game test 2026-12-02). Enable with "config set interior on"
+    /// only once its placement is verified in-game.
+    /// </summary>
+    public string Interior { get; set; } = "off";
 
     /// <summary>
     /// M7: write the SA _dam geometry into the fragment's damage slots (auto/on/off).

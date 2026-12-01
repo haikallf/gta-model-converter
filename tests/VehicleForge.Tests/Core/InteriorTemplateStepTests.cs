@@ -14,7 +14,7 @@ namespace VehicleForge.Tests.Core;
 /// </summary>
 public class InteriorTemplateStepTests
 {
-    private static TransformContext Context() => new() { Settings = new Settings() };
+    private static TransformContext Context() => new() { Settings = new Settings { Interior = "on" } };
 
     private static Vehicle MakeVehicle(bool withInterior)
     {
@@ -85,6 +85,33 @@ public class InteriorTemplateStepTests
             Assert.Equal(0, mesh.Indices.Count % 3);
             Assert.All(mesh.Indices, i => Assert.InRange(i, 0, mesh.Positions.Count - 1));
         }
+    }
+
+    [Fact]
+    public void InteriorOff_GeneratesNothing()
+    {
+        var vehicle = MakeVehicle(withInterior: false);
+        var context = new TransformContext { Settings = new Settings { Interior = "off" } };
+        vehicle = new InteriorTemplateStep().Apply(vehicle, context, new Report());
+
+        Assert.DoesNotContain(vehicle.Parts, p => p.Name.StartsWith("vf_", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void InteriorMaterial_Named_CountsAsExistingInterior()
+    {
+        // SA cars bake the seats into the chassis mesh with an interior texture:
+        // the material role stays Generic/Paint, so the name heuristic must
+        // detect it (the placeholder duplicated the real seats otherwise).
+        var vehicle = MakeVehicle(withInterior: false);
+        vehicle.Materials[0].Role = MaterialRole.PaintPrimary;
+        vehicle.Materials[0].Textures.Diffuse = "banshee92interior128";
+
+        var report = new Report();
+        vehicle = new InteriorTemplateStep().Apply(vehicle, Context(), report);
+
+        Assert.DoesNotContain(vehicle.Parts, p => p.Name.StartsWith("vf_", StringComparison.Ordinal));
+        Assert.Contains(report.Entries, e => e.Code == "VF-INT-301");
     }
 
     [Fact]
