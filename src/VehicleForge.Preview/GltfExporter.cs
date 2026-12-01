@@ -80,6 +80,7 @@ public sealed class GltfExporter
                     ["vfPartState"] = part.State == PartState.Damaged ? "Damaged" : "Intact",
                     ["vfPartName"] = part.Name,
                     ["vfVariantBase"] = Core.Mapping.FrameNameMap.VariantBaseName(part.Name),
+                    ["vfLodLevel"] = part.Meshes.Count > 0 ? part.Meshes.Max(m => m.LodLevel) : 0,
                 };
                 foreach (var mesh in partMeshes)
                 {
@@ -103,6 +104,28 @@ public sealed class GltfExporter
                 scene.AddRigidMesh(BuildMesh(mesh, materialBuilders, report), looseNode);
                 scene.AddNode(looseNode);
             }
+        }
+
+        // M7 task 9: collision overlay — the collision set as its own named node
+        // the viewer can toggle (vfCollision=true in the node extras).
+        if (vehicle.Collision is { Meshes.Count: > 0 } collision)
+        {
+            var collisionNode = new NodeBuilder("vf_collision");
+            collisionNode.Extras = new System.Text.Json.Nodes.JsonObject
+            {
+                ["vfCollision"] = true,
+            };
+            foreach (var mesh in collision.Meshes)
+            {
+                var material = new MaterialBuilder("vf_collision_mat")
+                    .WithDoubleSide(true)
+                    .WithAlpha(SharpGLTF.Materials.AlphaMode.BLEND);
+                material.WithMetallicRoughnessShader();
+                material.UseChannel(KnownChannel.BaseColor).Parameters.CombinedVector = new Vector4(0, 1, 1, 0.25f);
+                scene.AddRigidMesh(BuildCollisionMesh(mesh, material, report), collisionNode);
+            }
+
+            scene.AddNode(collisionNode);
         }
 
         scene.ApplyBasisTransform(ZupToYup, "vf_basis");
@@ -247,6 +270,43 @@ public sealed class GltfExporter
                     BuildVertex(positions[b], normals[b]),
                     BuildVertex(positions[c], normals[c]));
             }
+        }
+
+        return builder;
+    }
+
+    /// <summary>Collision mesh: untextured, flat-shaded (the viewer draws it translucent).</summary>
+    private static MeshBuilder<MaterialBuilder, VertexPositionNormal, VertexEmpty, VertexEmpty> BuildCollisionMesh(CollisionMesh mesh, MaterialBuilder material, Report report)
+    {
+        var builder = new MeshBuilder<MaterialBuilder, VertexPositionNormal, VertexEmpty, VertexEmpty>("vf_collision_mesh");
+        var prim = builder.UsePrimitive(material);
+        var positions = mesh.Vertices;
+
+        // Collision meshes from the YFT reader may reference vertex slots beyond the
+        // visible vertex list (physics buffers are separate): clamp, and only emit
+        // triangles whose indices are all valid.
+        var emitted = 0;
+        for (var i = 0; i + 2 < mesh.Indices.Count; i += 3)
+        {
+            var a = mesh.Indices[i];
+            var b = mesh.Indices[i + 1];
+            var c = mesh.Indices[i + 2];
+            if (a >= positions.Count || b >= positions.Count || c >= positions.Count)
+            {
+                continue;
+            }
+
+            var normal = Vector3.Normalize(Vector3.Cross(positions[b] - positions[a], positions[c] - positions[a]));
+            prim.AddTriangle(
+                new VertexBuilder<VertexPositionNormal, VertexEmpty, VertexEmpty>(new VertexPositionNormal(positions[a], normal)),
+                new VertexBuilder<VertexPositionNormal, VertexEmpty, VertexEmpty>(new VertexPositionNormal(positions[b], normal)),
+                new VertexBuilder<VertexPositionNormal, VertexEmpty, VertexEmpty>(new VertexPositionNormal(positions[c], normal)));
+            emitted++;
+        }
+
+        if (emitted == 0)
+        {
+            report.Info("VF-GLTF-110", "The collision mesh had no valid triangles; the collision overlay is empty.");
         }
 
         return builder;
