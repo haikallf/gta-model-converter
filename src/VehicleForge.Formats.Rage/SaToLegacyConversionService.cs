@@ -61,13 +61,14 @@ public sealed class SaToLegacyConversionService
         return new Result(result.YftPath, result.YtdPath, result.BoneCount, result.TriangleCount, result.TextureCount, log);
     }
 
-    /// <summary>The ordered M5 transform pipeline (each step individually testable).</summary>
+    /// <summary>The ordered M5/M7 transform pipeline (each step individually testable).</summary>
     public static ITransformStep[] BuildSteps(VehicleProfile profile, FrameMapTable frameMap) =>
     [
         new PartClassifyStep(frameMap),
         new RigBuildStep(profile, frameMap),
         new MaterialMapStep(),
         new TextureConvertStep(),
+        new NormalSpecularStep(), // M7 task 2: generated normal/specular maps
         new CollisionBuildStep(profile),
         new ScaleCheckStep(profile),
     ];
