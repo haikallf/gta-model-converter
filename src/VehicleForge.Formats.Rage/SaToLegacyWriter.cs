@@ -717,16 +717,6 @@ public sealed class SaToLegacyWriter
     /// </summary>
     private static string? ShaderRoleOf(Vehicle vehicle, int materialIndex)
     {
-        var role = ResolveShaderRole(vehicle, materialIndex);
-
-        // The stock vehicle_tire shader pairs a black tyre-wall diffuse with its own normal, dirt
-        // and spec maps laid out for V's tyre UVs; on SA tyre UVs it renders as speckles. The SA
-        // tyre is a plain diffuse (vehicletyres128), so it goes through vehicle_mesh.
-        return string.Equals(role, "vehicle_tire", StringComparison.OrdinalIgnoreCase) ? "vehicle_mesh" : role;
-    }
-
-    private static string? ResolveShaderRole(Vehicle vehicle, int materialIndex)
-    {
         if (vehicle.Extras.TryGetValue("v.shaderByIndex", out var obj) && obj is string[] byIndex
             && materialIndex >= 0 && materialIndex < byIndex.Length)
         {
