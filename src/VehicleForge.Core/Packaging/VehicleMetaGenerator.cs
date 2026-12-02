@@ -19,7 +19,13 @@ public sealed class VehicleMetaGenerator
         new(StringComparer.OrdinalIgnoreCase)
         {
             ["car-2door"] = "LAYOUT_STANDARD",
-            ["car-4door"] = "LAYOUT_STANDARD_4DOOR",
+            // Game test (2026-12-02): LAYOUT_STANDARD_4DOOR leaves the vehicle
+            // un-enterable in the Enhanced game (no entry prompt at all) — the
+            // layout is not resolvable from our minimal vehiclelayouts.meta, and
+            // the stock game data does not cover add-ons using it the way the
+            // game resolves LAYOUT_STANDARD. All cars use LAYOUT_STANDARD until
+            // a 4-door layout is authored and game-verified.
+            ["car-4door"] = "LAYOUT_STANDARD",
         };
 
     /// <summary>Seat rows implied by the layout (animation/seat settings).</summary>

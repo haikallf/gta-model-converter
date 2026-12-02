@@ -87,9 +87,13 @@ public class VehicleMetaGeneratorTests
         Assert.Equal("vf_test_car", (string?)vehicles.Descendants("child").First());
     }
 
-    /// <summary>Golden snapshot: the 4-door profile selects the 4-door layout.</summary>
+    /// <summary>
+    /// Golden snapshot: the 4-door profile also uses LAYOUT_STANDARD — the
+    /// 4-door layout left the vehicle un-enterable in-game (2026-12-02) until a
+    /// 4-door layout is authored and verified.
+    /// </summary>
     [Fact]
-    public void VehiclesMeta_4Door_Uses4DoorLayout()
+    public void VehiclesMeta_4Door_UsesStandardLayout()
     {
         if (!TemplatesAvailable)
         {
@@ -101,7 +105,7 @@ public class VehicleMetaGeneratorTests
             .Generate(SampleVehicle(), "vf_test_car", null, "car-4door", report);
 
         var vehicles = XDocument.Parse(metas["vehicles.meta"]);
-        Assert.Equal("LAYOUT_STANDARD_4DOOR", (string?)vehicles.Descendants("layout").First());
+        Assert.Equal("LAYOUT_STANDARD", (string?)vehicles.Descendants("layout").First());
     }
 
     [Fact]
