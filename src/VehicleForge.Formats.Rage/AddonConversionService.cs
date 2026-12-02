@@ -41,7 +41,8 @@ public sealed class AddonConversionService
         bool install,
         Report report,
         string? saCarColsPath = null,
-        bool verbose = false)
+        bool verbose = false,
+        AddonOptions? options = null)
     {
         ArgumentNullException.ThrowIfNull(dffPath);
         ArgumentNullException.ThrowIfNull(outDir);
@@ -90,22 +91,34 @@ public sealed class AddonConversionService
             enhancedResult.YftPath);
 
         // 3. Metas: read the SA vehicle, its handling entry, generate from templates.
-        //    The game-proven route (D42): the add-on keeps the STOCK handling of
-        //    the template vehicle (stock handling id in vehicles.meta, empty
-        //    handling.meta) — the custom SA handling conversion is opt-in via
-        //    --sa-handling, because a custom handling entry is a new
-        //    game-side code path that could crash the game.
+        //    Handling source is user-selected (M8 flow): Stock = the game-proven
+        //    route (D42: the template's stock handling id, empty handling.meta);
+        //    Sa = convert the SA vehicle's own handling.cfg entry (opt-in because
+        //    a custom handling entry is a new game-side code path).
+        options ??= new AddonOptions();
         var vehicle = new Vehicle { Name = modelName };
-        var useSaHandling = saHandlingCfg is { Length: > 0 } && File.Exists(saHandlingCfg);
+        var useSaHandling = options.HandlingMode == AddonHandlingMode.Sa;
         SaHandlingEntry? saHandling = null;
         if (useSaHandling)
         {
-            saHandling = SaHandlingParser.Find(saHandlingCfg!, Path.GetFileNameWithoutExtension(dffPath), report);
-            if (saHandling is null)
+            // No explicit handling.cfg: try the configured SA install's default.
+            saHandlingCfg ??= Path.Combine(
+                settings.SaPath ?? string.Empty, "data", "handling.cfg");
+            if (File.Exists(saHandlingCfg))
             {
-                report.Warn("VF-HND-303",
-                    $"No SA handling entry for '{Path.GetFileNameWithoutExtension(dffPath)}' in '{saHandlingCfg}'; " +
-                    "the add-on keeps the stock handling of the template vehicle.");
+                saHandling = SaHandlingParser.Find(saHandlingCfg!, Path.GetFileNameWithoutExtension(dffPath), report);
+                if (saHandling is null)
+                {
+                    report.Warn("VF-HND-303",
+                        $"No SA handling entry for '{Path.GetFileNameWithoutExtension(dffPath)}' in '{saHandlingCfg}'; " +
+                        "the add-on keeps the stock handling of the template vehicle.");
+                }
+            }
+            else
+            {
+                report.Warn("VF-HND-304",
+                    $"handling.cfg not found at '{saHandlingCfg}'; the add-on keeps the stock handling of the template vehicle.",
+                    "Set the San Andreas path in Settings to convert the vehicle's own handling.");
             }
         }
 
@@ -124,7 +137,8 @@ public sealed class AddonConversionService
             vehicle, modelName, saHandling, profile ?? "car-2door", report,
             stockHandlingId: saHandling is null ? stockHandlingId : null,
             stockMakeName: saHandling is null ? stockMakeName : null,
-            saColours: saColours);
+            saColours: saColours,
+            options: options);
 
         if (!MetaValidator.Validate(metas, modelName, report,
             stockHandlingIds: saHandling is null ? new[] { stockHandlingId } : Array.Empty<string>()))

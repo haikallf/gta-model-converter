@@ -11,6 +11,7 @@ import {
   classifyPart,
 } from "@vehicleforge/viewer";
 import { bridge, openLocalGlbFile, onHostEvent, type BridgeOpenResult } from "../bridge/bridge.js";
+import { renderConvertTab } from "./convertTab.js";
 import { iconMarkup, iconSized, eyeIcon, type IconName } from "../icons/icons.js";
 import { toast } from "../ui/overlay.js";
 import { stagger } from "../ui/motion.js";
@@ -105,12 +106,14 @@ export function renderViewerPage(root: HTMLElement): void {
           ${iconMarkup("info")}
           <span>Inspector</span>
           <span class="spacer"></span>
+          <button class="btn btn-ghost btn-icon" id="viewer-reset" data-tip="Discard this model and import another" aria-label="Reset project (discard model)">${iconMarkup("refresh")}</button>
           <button class="btn btn-ghost btn-icon" id="panel-inspector-collapse" data-tip="Collapse ( ] )" aria-label="Collapse inspector panel">${iconMarkup("panel-right")}</button>
         </div>
         <div class="side-tabs tabs">
           <button class="tab" data-tab="info" aria-selected="true">Info</button>
           <button class="tab" data-tab="paint" aria-selected="false">Paint</button>
           <button class="tab" data-tab="report" aria-selected="false">Report</button>
+          <button class="tab" data-tab="convert" aria-selected="false">Convert</button>
         </div>
         <div class="float-panel-body">
           <div id="tab-info" class="info-panel">
@@ -125,9 +128,26 @@ export function renderViewerPage(root: HTMLElement): void {
               <label for="paint-secondary">Secondary paint</label>
               <input type="color" id="paint-secondary" value="${DEFAULT_PAINTS.Secondary}" />
             </div>
+            <div class="paint-row">
+              <label for="paint-dirt">Dirt level</label>
+              <input type="range" id="paint-dirt" min="0" max="1" step="0.05" value="0" aria-label="Dirt level" />
+            </div>
+            <div class="paint-row paint-row-damage">
+              <label>Damage preview</label>
+              <div class="damage-status" id="damage-status">
+                <span class="text-faint text-xs">No model loaded</span>
+              </div>
+            </div>
           </div>
           <div id="tab-report" class="info-panel" hidden>
             <div id="report-warnings"></div>
+          </div>
+          <div id="tab-convert" class="info-panel" hidden>
+            <div id="convert-tab-body">
+              <div class="convert-empty-mini text-faint text-xs">
+                Import a model to convert it — drop a file or press Ctrl+O.
+              </div>
+            </div>
           </div>
         </div>
       </aside>
@@ -284,6 +304,12 @@ export function renderViewerPage(root: HTMLElement): void {
   const ro = new ResizeObserver(() => viewer.resize());
   ro.observe(canvas.parentElement as HTMLElement);
 
+  // M8 flow: the Convert tab lives in the inspector; a converted result
+  // reloads straight into this viewer (no page switch).
+  renderConvertTab(root, {
+    onResultLoaded: (glbUrl, name) => void load(glbUrl, name),
+  });
+
   // The page can be hidden (another tab is shown); the canvas loses its size
   // while hidden, so it must be resized again when the page comes back.
   document.addEventListener("vf:page-shown", (e) => {
@@ -297,6 +323,8 @@ export function renderViewerPage(root: HTMLElement): void {
 
   // Toolbar toggles
   let toggles: ViewerToggles = { ...DEFAULT_TOGGLES };
+  // Damage severity for the on-the-fly generator (user's choice).
+  let damageSeverity = "medium";
   for (const btn of root.querySelectorAll<HTMLButtonElement>("[data-toggle]")) {
     btn.addEventListener("click", () => {
       const key = btn.dataset.toggle as keyof ViewerToggles;
@@ -304,6 +332,15 @@ export function renderViewerPage(root: HTMLElement): void {
       btn.setAttribute("aria-pressed", String(toggles[key]));
       if (key === "bones") viewer.setBonesVisible(toggles.bones);
       else viewer.setToggles({ [key]: toggles[key] });
+
+      // Keep the Paint tab's damage CTA label in sync (M8).
+      if (key === "damaged") {
+        const paintToggle = root.querySelector("#damage-toggle") as HTMLElement | null;
+        if (paintToggle) {
+          paintToggle.setAttribute("aria-pressed", String(toggles.damaged));
+          paintToggle.innerHTML = `${iconMarkup("warn")} ${toggles.damaged ? "Show intact parts" : "Show damaged variants"}`;
+        }
+      }
     });
   }
 
@@ -322,6 +359,164 @@ export function renderViewerPage(root: HTMLElement): void {
     });
   }
 
+  // M8 L6: dirt level preview (the in-game shader's dirtLevel, approximated).
+  const dirtSlider = root.querySelector("#paint-dirt") as HTMLInputElement;
+  dirtSlider.addEventListener("input", () => {
+    viewer.applyDirt(Number(dirtSlider.value));
+  });
+
+  /** Generate the damage variants on the fly and reload the preview. */
+  async function generateDamage(): Promise<void> {
+    if (!currentSourcePath) {
+      toast({ title: "The source path is unknown (re-import the model to generate damage).", kind: "error" });
+      return;
+    }
+
+    const btn = root.querySelector("#damage-generate") as HTMLButtonElement | null;
+    if (btn) {
+      btn.disabled = true;
+      btn.textContent = "Generating…";
+    }
+
+    const result = await bridge.generateDamage(currentSourcePath, damageSeverity);
+    if (btn) {
+      btn.disabled = false;
+      btn.innerHTML = `${iconMarkup("warn")} Generate damage variants`;
+    }
+
+    if (!result.ok || !result.glbUrl) {
+      toast({ title: result.error ?? "The damage generation failed", kind: "error" });
+      return;
+    }
+
+    toast({ title: `${result.damagedPartCount ?? 0} damaged variant(s) generated`, kind: "ok" });
+    // Load the damaged model; the damage status re-renders with the toggle on.
+    await load(result.glbUrl, "damaged preview", currentSourcePath);
+    renderDamageStatus();
+    const toggle = root.querySelector("#damage-toggle") as HTMLButtonElement | null;
+    if (toggle) {
+      toggles = { ...toggles, damaged: true };
+      viewer.setToggles({ damaged: true });
+      toggle.setAttribute("aria-pressed", "true");
+      toggle.innerHTML = `${iconMarkup("warn")} Show intact parts`;
+    }
+  }
+
+  // Damage preview status + CTA (M8): the SA source defines `_dam` variants;
+  // when present the toggle swaps them in; when absent (and a source is
+  // known) the Generate CTA builds the damage variants on the fly and
+  // reloads the preview.
+  function renderDamageStatus(): void {
+    const box = root.querySelector("#damage-status") as HTMLElement | null;
+    if (!box) return;
+
+    // Count from the model's vfPartState extras (the same signal the viewer's
+    // damage toggle swaps on) — not the part tree, whose name collection only
+    // covers non-mesh nodes.
+    const model = viewer.getModel();
+    let damagedCount = 0;
+    let hasModel = false;
+    model?.traverse((obj) => {
+      const state = (obj as { userData?: { vfPartState?: string } }).userData?.vfPartState;
+      if (state) hasModel = true;
+      if (state === "Damaged") damagedCount++;
+    });
+
+    if (!hasModel) {
+      box.innerHTML = `<span class="text-faint text-xs">No model loaded</span>`;
+      return;
+    }
+
+    if (damagedCount === 0) {
+      // M8: generate the damage variants on the fly — either from the SA _dam
+      // parts or synthesized (procedural crumple on the body panels) — then
+      // reload the preview with the damaged state. The severity is the user's
+      // choice: light / medium / heavy.
+      box.innerHTML = html`
+        <div class="text-faint text-xs">
+          No damaged (${"_dam"}) part variants in this model.
+        </div>
+        ${currentSourcePath ? html`
+          <div class="segmented" role="radiogroup" aria-label="Damage severity" id="damage-severity">
+            <button class="segment" role="radio" data-value="light" aria-checked="false">Light</button>
+            <button class="segment" role="radio" data-value="medium" aria-checked="true">Medium</button>
+            <button class="segment" role="radio" data-value="heavy" aria-checked="false">Heavy</button>
+          </div>
+          <button class="btn btn-sm btn-primary" id="damage-generate">
+            ${iconMarkup("warn")} Generate damage variants
+          </button>
+          <div class="text-faint text-2xs">Uses the SA _dam parts when present; otherwise synthesizes dented body panels and reloads the preview.</div>` : ""}
+      `;
+
+      for (const seg of box.querySelectorAll<HTMLButtonElement>("#damage-severity .segment")) {
+        seg.addEventListener("click", () => {
+          for (const s of box.querySelectorAll("#damage-severity .segment")) {
+            s.setAttribute("aria-checked", String(s === seg));
+          }
+          damageSeverity = seg.dataset.value ?? "medium";
+        });
+      }
+
+      const generate = box.querySelector("#damage-generate") as HTMLButtonElement | null;
+      generate?.addEventListener("click", () => void generateDamage());
+      return;
+    }
+
+    box.innerHTML = html`
+      <button class="btn btn-sm" id="damage-toggle" aria-pressed="false">
+        ${iconMarkup("warn")} Show damaged variants (${damagedCount})
+      </button>
+      ${currentSourcePath ? html`
+        <div class="segmented" role="radiogroup" aria-label="Damage severity" id="damage-severity">
+          <button class="segment" role="radio" data-value="light" aria-checked="${damageSeverity === "light"}">Light</button>
+          <button class="segment" role="radio" data-value="medium" aria-checked="${damageSeverity === "medium"}">Medium</button>
+          <button class="segment" role="radio" data-value="heavy" aria-checked="${damageSeverity === "heavy"}">Heavy</button>
+        </div>
+        <button class="btn btn-sm" id="damage-regen" data-tip="Regenerate the damage variants at this severity">${iconMarkup("refresh")} Regenerate</button>` : ""}
+    `;
+    const toggle = box.querySelector("#damage-toggle") as HTMLButtonElement | null;
+    const regen = box.querySelector("#damage-regen") as HTMLButtonElement | null;
+    regen?.addEventListener("click", () => void generateDamage());
+    for (const seg of box.querySelectorAll<HTMLButtonElement>("#damage-severity .segment")) {
+      seg.addEventListener("click", () => {
+        for (const s of box.querySelectorAll("#damage-severity .segment")) {
+          s.setAttribute("aria-checked", String(s === seg));
+        }
+        damageSeverity = seg.dataset.value ?? "medium";
+      });
+    }
+    toggle?.addEventListener("click", () => {
+      toggles = { ...toggles, damaged: !toggles.damaged };
+      const pressed = toggles.damaged;
+      toggle.setAttribute("aria-pressed", String(pressed));
+      toggle.innerHTML = `${iconMarkup("warn")} ${pressed ? "Show intact parts" : `Show damaged variants (${damagedCount})`}`;
+      viewer.setToggles({ damaged: pressed });
+      // Keep the toolbar's Damaged button in sync.
+      const toolbarBtn = root.querySelector("[data-toggle=damaged]") as HTMLElement | null;
+      toolbarBtn?.setAttribute("aria-pressed", String(pressed));
+    });
+  }
+
+  // Reset/discard (M8 flow): clear the model and return to the Import screen.
+  root.querySelector("#viewer-reset")?.addEventListener("click", () => {
+    viewer.clear();
+    dirtSlider.value = "0";
+    (root.querySelector("#empty-state") as HTMLElement).hidden = false;
+    if (fileStatus) fileStatus.textContent = "";
+    (root.querySelector("#hud-stats") as HTMLElement).hidden = true;
+    (root.querySelector("#hud-scale") as HTMLElement).hidden = true;
+    const info = root.querySelector("#info-grid") as HTMLElement;
+    if (info) info.innerHTML = "";
+    const tree = root.querySelector("#tab-parts") as HTMLElement;
+    if (tree) tree.innerHTML = `<div class="empty">Load a model to see its parts</div>`;
+    partRows = [];
+    renderDamageStatus();
+    const tab = root.querySelector("#convert-tab-body") as HTMLElement;
+    if (tab) tab.innerHTML = `<div class="convert-empty-mini text-faint text-xs">Import a model to convert it — drop a file or press Ctrl+O.</div>`;
+    document.dispatchEvent(new CustomEvent("vf:navigate", { detail: "convert" }));
+    toast({ title: "Model discarded", kind: "info" });
+  });
+
   // Tabs
   for (const tab of root.querySelectorAll<HTMLButtonElement>(".tab")) {
     tab.addEventListener("click", () => {
@@ -331,6 +526,7 @@ export function renderViewerPage(root: HTMLElement): void {
       (root.querySelector("#tab-info") as HTMLElement).hidden = tab.dataset.tab !== "info";
       (root.querySelector("#tab-paint") as HTMLElement).hidden = tab.dataset.tab !== "paint";
       (root.querySelector("#tab-report") as HTMLElement).hidden = tab.dataset.tab !== "report";
+      (root.querySelector("#tab-convert") as HTMLElement).hidden = tab.dataset.tab !== "convert";
     });
   }
 
@@ -345,12 +541,13 @@ export function renderViewerPage(root: HTMLElement): void {
   });
 
   // Opening files
+  let currentSourcePath = "";
   const openViaBridge = async (): Promise<void> => {
     if (!bridge.available) return;
     try {
       const res = await bridge.openFile();
       if (res.ok && res.glbUrl) {
-        await load(res.glbUrl, res.fileName ?? "model");
+        await load(res.glbUrl, res.fileName ?? "model", res.sourcePath);
         if (res.reportWarnings) showWarnings(res.reportWarnings);
       } else if (res.error) {
         toast({ title: res.error, kind: "error" });
@@ -360,13 +557,20 @@ export function renderViewerPage(root: HTMLElement): void {
     }
   };
 
-  async function load(url: string, name: string): Promise<void> {
+  async function load(url: string, name: string, sourcePath?: string): Promise<void> {
     void bridge.log(`load ${name} from ${url}`);
     (root.querySelector("#empty-state") as HTMLElement).hidden = true;
     if (fileStatus) fileStatus.textContent = name;
+    currentSourcePath = sourcePath ?? "";
     try {
       await viewer.loadGlb(url);
       void bridge.log(`loaded ${name}`);
+      // M8 flow: the imported model arms the Convert tab (by its real path
+      // when the host knows it — drop, dialog, or staged result).
+      if (sourcePath) {
+        const handle = (root as HTMLElement & { vfConvertTab?: { armFor(path: string): void } }).vfConvertTab;
+        handle?.armFor(sourcePath);
+      }
     } catch (err) {
       void bridge.log(`load failed ${name}: ${String(err)}`);
       (root.querySelector("#empty-state") as HTMLElement).hidden = false;
@@ -443,7 +647,7 @@ export function renderViewerPage(root: HTMLElement): void {
       const base64 = await fileToBase64(file);
       const res = await bridge.openDroppedFile(file.name, base64);
       if (res.ok && res.glbUrl) {
-        void load(res.glbUrl, res.fileName ?? file.name);
+        void load(res.glbUrl, res.fileName ?? file.name, res.sourcePath);
         if (res.reportWarnings?.length) showWarnings(res.reportWarnings);
       } else if (res.error) {
         toast({ title: res.error, kind: "error" });
@@ -454,7 +658,7 @@ export function renderViewerPage(root: HTMLElement): void {
   }
   document.addEventListener("vf:open-path", (e) => {
     const detail = (e as unknown as CustomEvent<{ path: string; url?: string }>).detail;
-    if (detail?.url) void load(detail.url, detail.path.split(/[\\/]/).pop() ?? "model");
+    if (detail?.url) void load(detail.url, detail.path.split(/[\\/]/).pop() ?? "model", detail.path);
   });
 
   // The host pushes a model after an OS drag-and-drop or a --open argument.
@@ -462,7 +666,7 @@ export function renderViewerPage(root: HTMLElement): void {
     void bridge.log(`host event modelLoaded: ok=${event.result?.ok} url=${event.result?.glbUrl ?? "-"}`);
     const result = event.result;
     if (result.ok && result.glbUrl) {
-      void load(result.glbUrl, result.fileName ?? "model");
+      void load(result.glbUrl, result.fileName ?? "model", result.sourcePath);
       if (result.reportWarnings?.length) {
         showWarnings(result.reportWarnings);
       }
@@ -553,6 +757,7 @@ export function renderViewerPage(root: HTMLElement): void {
 
     if (partRows.length === 0) {
       treeEl.innerHTML = `<div class="empty">No parts</div>`;
+      renderDamageStatus();
       return;
     }
 
@@ -665,6 +870,7 @@ export function renderViewerPage(root: HTMLElement): void {
 
     // M8: stagger-in the groups.
     stagger([...treeEl.querySelectorAll(".tree-group")], 20, 12);
+    renderDamageStatus();
   }
 }
 

@@ -40,9 +40,119 @@ export interface BridgeOpenResult {
   glbUrl?: string;
   fileName?: string;
   error?: string;
+  /** Absolute path of the opened file (M8 flow: arms the Convert tab). */
+  sourcePath?: string;
   checks?: BridgeCheckResult[];
   reportWarnings?: BridgeCheckResult[];
 }
+export interface BridgeConvertStep {
+  label: string;
+  detail?: string;
+}
+
+export interface BridgeDetectResult {
+  ok: boolean;
+  error?: string;
+  /** sa | legacy | enhanced */
+  format?: string;
+  formatLabel?: string;
+  vehicleName?: string;
+  partCount?: number;
+  textureCount?: number;
+  boneCount?: number;
+  templateProfile?: string;
+}
+
+export interface BridgeConvertResult {
+  ok: boolean;
+  error?: string;
+  outputDir?: string;
+  modelName?: string;
+  packName?: string;
+  dlcRpfPath?: string;
+  yftPath?: string;
+  ytdPath?: string;
+  installTxtPath?: string;
+  outputFiles?: string[];
+  steps?: BridgeConvertStep[];
+  warnings?: BridgeCheckResult[];
+  errors?: BridgeCheckResult[];
+  reportPath?: string;
+  qualitySummary?: string;
+  glbUrl?: string;
+}
+
+export interface BridgeConvertRequest {
+  inputPath: string;
+  /** enhanced-addon | enhanced-replace | legacy | preview */
+  target: string;
+  modelName?: string;
+  outputDir?: string;
+  profile?: string;
+  /** M8 flow: add-on identity options (all optional, defaults derived). */
+  gameName?: string;
+  makeName?: string;
+  vehicleClass?: string;
+  /** "stock" (template handling) or "sa" (convert the SA entry). */
+  handlingMode?: string;
+  layout?: string;
+}
+
+export interface BridgeHandlingPreview {
+  ok: boolean;
+  error?: string;
+  sourceVehicle?: string;
+  mass?: number;
+  numberOfGears?: number;
+  maxVelocityKmh?: number;
+  engineAcceleration?: number;
+  driveType?: string;
+  engineType?: string;
+  brakeDeceleration?: number;
+  steeringLock?: number;
+  tractionMultiplier?: number;
+}
+
+/** Host-initiated progress events during a conversion (M8 L2). */
+export interface ConvertProgressEvent {
+  type: "convertProgress";
+  step: BridgeConvertStep;
+  done: number;
+  total: number;
+}
+
+/** Host event: a source file's raw path (OS drop, or the Convert browse flow). */
+export interface SourceDroppedEvent {
+  type: "sourceDropped";
+  path: string;
+}
+
+export function onSourceDropped(handler: (event: SourceDroppedEvent) => void): () => void {
+  const listener = (ev: { data: unknown }) => {
+    const data = ev.data as SourceDroppedEvent | undefined;
+    if (data?.type === "sourceDropped") handler(data);
+  };
+  window.chrome?.webview?.addEventListener("message", listener);
+  return () => window.chrome?.webview?.removeEventListener("message", listener);
+}
+
+export function onConvertProgress(handler: (event: ConvertProgressEvent) => void): () => void {
+  const listener = (ev: { data: unknown }) => {
+    const data = ev.data as ConvertProgressEvent | undefined;
+    if (data?.type === "convertProgress") handler(data);
+  };
+  window.chrome?.webview?.addEventListener("message", listener);
+  return () => window.chrome?.webview?.removeEventListener("message", listener);
+}
+
+export interface BridgeReadinessCheck {
+  id: string;
+  label: string;
+  ok: boolean;
+  detail?: string;
+  fixHint?: string;
+}
+
 export interface Bridge {
   available: boolean;
   openFile(): Promise<BridgeOpenResult>;
@@ -61,6 +171,42 @@ export interface Bridge {
   revealInExplorer(path: string): Promise<boolean>;
   windowAction(action: "minimize" | "maximize" | "close"): Promise<boolean>;
   log(message: string): Promise<boolean>;
+  /** M8: detect a source model's format and quick stats. */
+  detectSource(path: string): Promise<BridgeDetectResult>;
+  /** M8: run a conversion; progress arrives via onConvertProgress. */
+  convert(request: BridgeConvertRequest): Promise<BridgeConvertResult>;
+  /** M8: open Explorer on the conversion output folder. */
+  openFolder(path: string): Promise<boolean>;
+  /** M8: native file dialog that returns a .dff/.yft path without opening it. */
+  pickFile(): Promise<string | null>;
+  /** M8 L6: the generated-map thumbnails for a converted model. */
+  getGeneratedMaps(modelPath: string): Promise<BridgeGeneratedMap[]>;
+  /** M8 L2: the INSTALL.txt content for the result card (null when absent). */
+  getInstallGuide(installTxtPath: string): Promise<string | null>;
+  /** M8 flow: pre-conversion checkup (source, textures, template, output). */
+  checkReadiness(path: string, target?: string): Promise<BridgeReadinessCheck[]>;
+  /** M8 flow: stage a converted model into the viewer (returns a glb URL). */
+  stageGlb(path: string): Promise<BridgeOpenResult>;
+  /** M8 flow: the SA handling entry preview (performance stats). */
+  getHandlingPreview(vehicleName: string): Promise<BridgeHandlingPreview>;
+  /** M8 flow: generate damage variants on the fly (stages a new glb). */
+  generateDamage(sourcePath: string, severity?: string): Promise<BridgeGenerateDamageResult>;
+}
+
+export interface BridgeGenerateDamageResult {
+  ok: boolean;
+  error?: string;
+  glbUrl?: string;
+  damagedPartCount?: number;
+  warnings?: BridgeCheckResult[];
+}
+
+export interface BridgeGeneratedMap {
+  name: string;
+  role: string;
+  width: number;
+  height: number;
+  dataUrl: string;
 }
 
 declare global {
@@ -208,6 +354,62 @@ class HostBridge implements Bridge {
   log(message: string): Promise<boolean> {
     if (!this.available) return Promise.resolve(false);
     return this.call<boolean>("log", message).catch(() => false);
+  }
+
+  detectSource(path: string): Promise<BridgeDetectResult> {
+    return this.call<BridgeDetectResult>("detectSource", path);
+  }
+
+  convert(request: BridgeConvertRequest): Promise<BridgeConvertResult> {
+    // Conversions take seconds to a minute; no 30s call timeout here.
+    if (!this.available) return Promise.resolve({ ok: false, error: "Host bridge unavailable" });
+    const id = ++this.seq;
+    return new Promise<BridgeConvertResult>((resolve, reject) => {
+      this.pending.set(id, { resolve: resolve as (v: unknown) => void, reject });
+      window.chrome!.webview!.postMessage({ id, method: "convert", args: request });
+    });
+  }
+
+  openFolder(path: string): Promise<boolean> {
+    if (!this.available) return Promise.resolve(false);
+    return this.call<boolean>("openFolder", path).catch(() => false);
+  }
+
+  pickFile(): Promise<string | null> {
+    return this.call<string | null>("pickFile");
+  }
+
+  getGeneratedMaps(modelPath: string): Promise<BridgeGeneratedMap[]> {
+    return this.call<BridgeGeneratedMap[]>("getGeneratedMaps", modelPath).catch(() => []);
+  }
+
+  getInstallGuide(installTxtPath: string): Promise<string | null> {
+    return this.call<string | null>("getInstallGuide", installTxtPath).catch(() => null);
+  }
+
+  checkReadiness(path: string, target?: string): Promise<BridgeReadinessCheck[]> {
+    return this.call<BridgeReadinessCheck[]>("checkReadiness", { path, target }).catch(() => []);
+  }
+
+  stageGlb(path: string): Promise<BridgeOpenResult> {
+    return this.call<BridgeOpenResult>("stageGlb", path).catch((err: Error) => ({
+      ok: false,
+      error: err.message,
+    }));
+  }
+
+  getHandlingPreview(vehicleName: string): Promise<BridgeHandlingPreview> {
+    return this.call<BridgeHandlingPreview>("getHandlingPreview", vehicleName).catch((err: Error) => ({
+      ok: false,
+      error: err.message,
+    }));
+  }
+
+  generateDamage(sourcePath: string, severity?: string): Promise<BridgeGenerateDamageResult> {
+    return this.call<BridgeGenerateDamageResult>("generateDamage", { path: sourcePath, severity }).catch((err: Error) => ({
+      ok: false,
+      error: err.message,
+    }));
   }
 }
 

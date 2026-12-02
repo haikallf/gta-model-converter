@@ -3,6 +3,7 @@ import "./styles/base.css";
 import "./styles/layout.css";
 import "./styles/app.css";
 import { renderViewerPage } from "./app/viewerPage.js";
+import { renderConvertPage } from "./app/convertPage.js";
 import { renderSettingsPage, type SettingsState } from "./app/settingsPage.js";
 import { renderStyleGuide } from "./styleguide/styleguide.js";
 import { runWizard } from "./app/wizard.js";
@@ -12,7 +13,7 @@ import { openCommandPalette, registerShortcut, toast, type Command } from "./ui/
 import { slidingIndicator, exit, enter, kf, reduced, type ExitHandle } from "./ui/motion.js";
 import { appearance, session, applyAppearanceToDocument } from "./state/state.js";
 
-export type Page = "viewer" | "settings" | "styleguide";
+export type Page = "convert" | "viewer" | "settings" | "styleguide";
 
 export interface AppShell {
   setPage(page: Page): void;
@@ -28,10 +29,14 @@ interface PageDef {
 }
 
 const PAGES: PageDef[] = [
-  { id: "viewer", label: "Viewer", icon: "wireframe" },
+  { id: "convert", label: "Import", icon: "convert" },
   { id: "settings", label: "Settings", icon: "settings" },
   { id: "styleguide", label: "Style", icon: "palette", devOnly: true },
 ];
+
+// The Viewer is not a rail destination: it is the continuation of the Import
+// flow (import → view → check → convert). It stays mounted; vf:navigate
+// switches to it and the Import item stays highlighted.
 
 /**
  * U1 rollout flag: `?ui=next` forces the new shell in the browser dev mode.
@@ -95,7 +100,15 @@ export function mountApp(root: HTMLElement): AppShell {
     pageRoot.appendChild(el);
     pages.set(def.id, el);
   }
-  renderViewerPage(pages.get("viewer")!);
+  // The viewer mounts outside the registry: no rail entry, but still a page.
+  const viewerEl = document.createElement("div");
+  viewerEl.dataset.pageId = "viewer";
+  viewerEl.style.display = "none";
+  viewerEl.style.height = "100%";
+  pageRoot.appendChild(viewerEl);
+  pages.set("viewer", viewerEl);
+  renderConvertPage(pages.get("convert")!);
+  renderViewerPage(viewerEl);
   renderSettingsPage(pages.get("settings")!, state);
   if (styleGuideVisible()) renderStyleGuide(pages.get("styleguide")!);
 
@@ -121,7 +134,10 @@ export function mountApp(root: HTMLElement): AppShell {
     // M6: out fade 80ms, in fade and rise 8px, 220ms. Viewer never unmounted.
     const doShow = () => {
       for (const [id, el] of pages) el.style.display = id === page ? "" : "none";
-      const btn = rail.querySelector(`.rail-item[data-page="${page}"]`) as HTMLElement | null;
+      // The viewer has no rail entry (it belongs to the Import flow): the
+      // Import item stays highlighted while a model is being viewed.
+      const railPage = page === "viewer" ? "convert" : page;
+      const btn = rail.querySelector(`.rail-item[data-page="${railPage}"]`) as HTMLElement | null;
       if (btn) {
         for (const b of rail.querySelectorAll(".rail-item")) b.setAttribute("aria-current", "false");
         btn.setAttribute("aria-current", "page");
@@ -165,6 +181,15 @@ export function mountApp(root: HTMLElement): AppShell {
       run: () => show(p.id),
     }));
     cmds.push({
+      id: "convert-browse",
+      label: "Browse for a model to convert",
+      hint: "Ctrl+Shift+O",
+      run: () => {
+        show("convert");
+        document.dispatchEvent(new CustomEvent("vf:convert-browse"));
+      },
+    });
+    cmds.push({
       id: "open",
       label: "Open file",
       hint: "Ctrl+O",
@@ -183,6 +208,16 @@ export function mountApp(root: HTMLElement): AppShell {
     });
     return cmds;
   }
+
+  registerShortcut({
+    id: "convert-browse",
+    combo: "ctrl+shift+o",
+    label: "Browse for a model to convert",
+    run: () => {
+      show("convert");
+      document.dispatchEvent(new CustomEvent("vf:convert-browse"));
+    },
+  });
 
   registerShortcut({
     id: "open",
@@ -218,7 +253,7 @@ export function mountApp(root: HTMLElement): AppShell {
     }).catch(() => undefined);
   }
 
-  show("viewer");
+  show("convert");
   void refreshStatusBar(root);
   void maybeRunWizard(root);
 

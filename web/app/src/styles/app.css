@@ -929,3 +929,427 @@
   padding: var(--sp-4);
   border-radius: var(--r-float);
 }
+
+/* ---------- Convert page (M8) ---------- */
+
+.convert-page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4);
+  padding: var(--sp-6);
+  max-width: 720px;
+  margin: 0 auto;
+  width: 100%;
+}
+
+.convert-title {
+  font-size: var(--fs-24);
+  font-weight: 600;
+}
+
+/* L3: empty state cards */
+.convert-empty {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4);
+  padding-top: var(--sp-8);
+}
+
+.convert-empty-title {
+  font-size: var(--fs-16);
+  color: var(--text-dim);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  font-size: var(--fs-12);
+}
+
+.source-cards {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: var(--sp-3);
+}
+
+.source-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--sp-1);
+  padding: var(--sp-4);
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-card);
+  background: var(--surface-1);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 160ms var(--ease-out), transform 160ms var(--ease-out);
+}
+
+.source-card:hover {
+  border-color: var(--accent);
+  transform: translateY(-2px);
+}
+
+.source-card-icon {
+  color: var(--accent);
+}
+
+.source-card-title {
+  font-weight: 600;
+}
+
+.source-card-ext {
+  color: var(--text-faint);
+  font-size: var(--fs-12);
+}
+
+.convert-empty-hint {
+  text-align: center;
+}
+
+/* L1: the form */
+.convert-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4);
+}
+
+.convert-dropzone {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-8) var(--sp-4);
+  border: 1px dashed var(--hairline-strong);
+  border-radius: var(--r-card);
+  color: var(--text-dim);
+}
+
+.convert-dropzone.is-active {
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+.dropzone-icon {
+  color: var(--text-faint);
+}
+
+.dropzone-title {
+  font-size: var(--fs-16);
+}
+
+.detect-chip {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+}
+
+.chip-ok {
+  color: var(--accent);
+  border-color: var(--accent);
+}
+
+.target-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+
+.target-option {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  grid-template-rows: auto auto;
+  column-gap: var(--sp-2);
+  padding: var(--sp-3) var(--sp-4);
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-card);
+  cursor: pointer;
+  transition: border-color 120ms var(--ease-out);
+}
+
+.target-option:has(input:checked) {
+  border-color: var(--accent);
+}
+
+.target-option input {
+  grid-row: 1;
+  align-self: center;
+}
+
+.target-label {
+  font-weight: 600;
+}
+
+.target-desc {
+  grid-column: 2;
+}
+
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+
+.field-label {
+  font-size: var(--fs-12);
+  color: var(--text-dim);
+}
+
+.field-error {
+  color: var(--danger, #e5534b);
+}
+
+.convert-actions {
+  display: flex;
+  gap: var(--sp-3);
+  align-items: center;
+  justify-content: flex-end;
+}
+
+/* L2: progress */
+.convert-progress {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  padding: var(--sp-6);
+  max-width: 720px;
+  margin: 0 auto;
+  width: 100%;
+}
+
+.convert-progress-title {
+  font-size: var(--fs-16);
+  font-weight: 600;
+}
+
+.progress-track {
+  height: 6px;
+  border-radius: 3px;
+  background: var(--surface-2);
+  overflow: hidden;
+}
+
+.progress-fill {
+  height: 100%;
+  width: 0;
+  background: var(--accent);
+  transition: width 200ms var(--ease-out);
+}
+
+.convert-progress-pct {
+  color: var(--text-faint);
+}
+
+.step-list {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+
+.step-item {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  color: var(--text-dim);
+}
+
+.step-check {
+  color: var(--accent);
+  display: inline-flex;
+}
+
+/* L2: result card */
+.convert-result {
+  padding: var(--sp-4);
+}
+
+.result-card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  padding: var(--sp-5);
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-card);
+  max-width: 720px;
+  margin: 0 auto;
+  width: 100%;
+}
+
+.result-head {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+}
+
+.result-title {
+  font-weight: 600;
+  font-size: var(--fs-16);
+}
+
+.result-files, .result-warnings {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+
+.file-list {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  color: var(--text-dim);
+}
+
+.result-actions {
+  display: flex;
+  gap: var(--sp-2);
+}
+
+/* M8 L2: install steps + L6 generated-map grid */
+.result-install, .result-maps {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+
+.install-steps {
+  list-style: decimal;
+  padding-left: var(--sp-5);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  color: var(--text-dim);
+}
+
+.map-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-3);
+}
+
+.map-thumb {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  align-items: center;
+}
+
+.map-thumb img {
+  border: 1px solid var(--hairline);
+  border-radius: var(--r-card);
+  image-rendering: pixelated;
+}
+
+.map-thumb figcaption {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.map-role {
+  color: var(--text-dim);
+}
+
+.text-2xs {
+  font-size: 10px;
+}
+
+/* ---------- M8 flow: viewer Convert tab ---------- */
+
+.convert-empty-mini {
+  padding: var(--sp-3) 0;
+}
+
+.checkup-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+  padding: var(--sp-2) 0;
+}
+
+.checkup-list .check-line {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.check-label {
+  font-size: var(--fs-12);
+}
+
+.check-detail {
+  padding-left: calc(var(--sp-2) + 16px);
+  color: var(--text-faint);
+  word-break: break-all;
+}
+
+.convert-progress-mini {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+
+.result-mini {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+
+.btn-block {
+  width: 100%;
+  margin-top: var(--sp-2);
+}
+
+.btn.is-disabled {
+  opacity: 0.5;
+  pointer-events: none;
+}
+
+.status-warn {
+  color: var(--warn, #d29922);
+}
+
+.field .row {
+  display: flex;
+  gap: var(--sp-1);
+}
+
+/* M8 flow: add-on options + handling preview */
+.handling-preview {
+  padding-top: var(--sp-1);
+}
+
+.hp-grid {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 2px var(--sp-2);
+  color: var(--text-dim);
+}
+
+.hp-grid span:nth-child(odd) {
+  color: var(--text-faint);
+}
+
+/* M8: damage CTA + reset */
+.paint-row-damage {
+  flex-direction: column;
+  align-items: stretch;
+  gap: var(--sp-1);
+}
+
+.damage-status .btn-sm {
+  padding: 4px 10px;
+  font-size: var(--fs-12);
+}
+
+.damage-why {
+  color: var(--accent);
+  cursor: pointer;
+  text-decoration: underline dotted;
+  margin-top: 2px;
+}
+
+/* M8: damage generation CTA */
+.damage-status .btn {
+  margin-top: 2px;
+}

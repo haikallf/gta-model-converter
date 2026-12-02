@@ -1,8 +1,10 @@
+using System.Diagnostics.CodeAnalysis;
 using System.IO;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using VehicleForge.Core;
 using VehicleForge.Core.Ir;
+using VehicleForge.Core.Packaging;
 using VehicleForge.Core.Prerequisites;
 using VehicleForge.Core.Reporting;
 using VehicleForge.Core.Validation;
@@ -18,8 +20,10 @@ namespace VehicleForge.App;
 /// Engine bridge between the web UI (WebView2 messages) and the converter core.
 /// Mirrors the CLI's read pipeline: pick reader by extension, attach textures,
 /// normalize, validate, export glb. No business logic in the web layer.
+/// Conversion methods (M8): detection reuses the readers, Convert wraps the
+/// existing CLI conversion services and streams progress as host events.
 /// </summary>
-public sealed class EngineBridge
+public sealed partial class EngineBridge
 {
     private static readonly JsonSerializerOptions Json = new()
     {
@@ -30,7 +34,11 @@ public sealed class EngineBridge
         PropertyNameCaseInsensitive = true,
     };
 
-    private int _nextId = 1;
+    /// <summary>
+    /// Staged-model ids are unique per process (several bridge instances may
+    /// stage models at once — the tests do).
+    /// </summary>
+    private static int _stagedCounter;
     private readonly Dictionary<int, string> _glbFiles = [];
 
     /// <summary>Virtual host name; the viewer fetches https://vfassets/models/{id}.glb.</summary>
@@ -122,7 +130,7 @@ public sealed class EngineBridge
             AxisNormalize.Normalize(vehicle);
             IrValidator.Validate(vehicle, report);
 
-            var id = _nextId++;
+            var id = Interlocked.Increment(ref _stagedCounter);
             var modelsDir = Path.Combine(StagedModelFolder, StagedModelsSubFolder);
             Directory.CreateDirectory(modelsDir);
             var glbPath = Path.Combine(modelsDir, $"{id}.glb");
@@ -133,6 +141,7 @@ public sealed class EngineBridge
                 true,
                 GlbUrl: $"https://{ModelHostName}/models/{id}.glb",
                 FileName: Path.GetFileName(path),
+                SourcePath: Path.GetFullPath(path),
                 ReportWarnings: [.. report.Entries.Where(e => e.Severity != Severity.Info).Select(ToDto)]);
         }
         catch (Exception ex)
@@ -222,6 +231,7 @@ public sealed class EngineBridge
         string? GlbUrl = null,
         string? FileName = null,
         string? Error = null,
+        string? SourcePath = null,
         IReadOnlyList<CheckDto>? ReportWarnings = null);
 
     public sealed record SettingsPatch(

@@ -187,6 +187,13 @@ public sealed class MainWindow : Window, IDisposable
                 ["type"] = "modelLoaded",
                 ["result"] = result,
             });
+            // M8: the Convert page consumes the raw path (detection) when it is
+            // the active page; the viewer event is always posted for the fall-through.
+            PostJson(new Dictionary<string, object?>
+            {
+                ["type"] = "sourceDropped",
+                ["path"] = path,
+            });
             Log($"opened {path}: ok={result.Ok} {result.Error}");
         }
         catch (Exception ex)
@@ -343,8 +350,26 @@ public sealed class MainWindow : Window, IDisposable
                 "revealInExplorer" => RevealInExplorer(args?.GetString()),
                 "windowAction" => WindowAction(args?.GetString()),
                 "log" => LogWeb(args?.GetString() ?? string.Empty),
+                "detectSource" => _engine.DetectSource(args?.GetString() ?? string.Empty),
+                "convert" => ConvertAsync(id, args),
+                "openFolder" => OpenFolder(args?.GetString()),
+                "pickFile" => PickModelFile(),
+                "getGeneratedMaps" => _engine.GetGeneratedMaps(args?.GetString() ?? string.Empty),
+                "getInstallGuide" => _engine.GetInstallGuide(args?.GetString() ?? string.Empty),
+                "checkReadiness" => _engine.CheckReadiness(
+                    args?.GetProperty("path").GetString() ?? string.Empty,
+                    args?.GetProperty("target").GetString()),
+                "stageGlb" => _engine.StageGlb(args?.GetString() ?? string.Empty),
+                "getHandlingPreview" => _engine.GetHandlingPreview(args?.GetString() ?? string.Empty),
+                "generateDamage" => GenerateDamage(args),
                 _ => null,
             };
+
+            // Async conversion replies itself (progress events arrive first).
+            if (method == "convert")
+            {
+                return;
+            }
 
             Reply(id, result);
         }
@@ -359,6 +384,96 @@ public sealed class MainWindow : Window, IDisposable
     private void Reply(int id, object? result)
     {
         PostJson(new Dictionary<string, object?> { ["id"] = id, ["result"] = result });
+    }
+
+    /// <summary>
+    /// M8 L4: run a conversion in the background; progress is pushed as
+    /// `convertProgress` events (the existing PostJson channel), the final
+    /// result as the reply to the original call id. The reply races with the
+    /// events but arrives after the last one because it is posted from the
+    /// continuation.
+    /// </summary>
+    private async Task ConvertAsync(int id, JsonElement? args)
+    {
+        var request = args?.Deserialize<EngineBridge.ConvertRequest>(Json);
+        if (request is null)
+        {
+            Reply(id, new { ok = false, error = "Invalid conversion request." });
+            return;
+        }
+
+        try
+        {
+            var result = await _engine.ConvertAsync(request, (step, done, total) =>
+                Dispatcher.BeginInvoke(new Action(() =>
+                    PostJson(new Dictionary<string, object?>
+                    {
+                        ["type"] = "convertProgress",
+                        ["step"] = step,
+                        ["done"] = done,
+                        ["total"] = total,
+                    }))));
+            Reply(id, result);
+        }
+        catch (Exception ex)
+        {
+            Log($"convert failed: {ex}");
+            Reply(id, new { ok = false, error = ex.Message });
+        }
+    }
+
+    /// <summary>Native dialog that returns a .dff/.yft path without opening it (M8 L1 Browse).</summary>
+    private string? PickModelFile()
+    {
+        var dialog = new Microsoft.Win32.OpenFileDialog
+        {
+            Title = "Choose a vehicle model",
+            Filter = "Vehicle models (*.dff;*.yft)|*.dff;*.yft|All files (*.*)|*.*",
+            CheckFileExists = true,
+        };
+        return dialog.ShowDialog(this) is true ? dialog.FileName : null;
+    }
+
+    /// <summary>
+    /// M8: generate the damage variants (path + optional severity).
+    /// </summary>
+    private EngineBridge.GenerateDamageResult? GenerateDamage(JsonElement? args)
+    {
+        if (args is null)
+        {
+            return null;
+        }
+
+        var path = args.Value.TryGetProperty("path", out var pathEl) ? pathEl.GetString() ?? string.Empty : args.Value.GetString() ?? string.Empty;
+        var severity = args.Value.TryGetProperty("severity", out var sevEl) ? sevEl.GetString() : null;
+        return _engine.GenerateDamage(path, severity);
+    }
+
+    /// <summary>Opens Explorer on a folder (L4 OpenFolder).</summary>
+    private bool OpenFolder(string? path)
+    {
+        if (string.IsNullOrWhiteSpace(path) || !Directory.Exists(path))
+        {
+            return false;
+        }
+
+        try
+        {
+            using var explorer = new System.Diagnostics.Process
+            {
+                StartInfo = new System.Diagnostics.ProcessStartInfo("explorer.exe", $"\"{path}\"")
+                {
+                    UseShellExecute = true,
+                },
+            };
+            explorer.Start();
+            return true;
+        }
+        catch (Exception ex)
+        {
+            Log($"openFolder failed: {ex.Message}");
+            return false;
+        }
     }
 
     private void ReplyError(int id, string message)

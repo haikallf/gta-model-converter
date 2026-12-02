@@ -474,6 +474,92 @@ export class Viewer {
   }
 
   /**
+   * M8 L6: dirt preview. The in-game shader multiplies the diffuse by a grunge
+   * dirt map scaled by `dirtLevel`; the preview does the same: a procedural
+   * grunge texture (splotches + streaks) is multiplied onto every material's
+   * diffuse map, its density and darkness driven by the level. 0 = clean,
+   * 1 = filthy. Untextured materials fall back to a colour darkening.
+   */
+  applyDirt(level: number): void {
+    this.invalidate();
+    if (!this.model) return;
+    const clamped = Math.min(1, Math.max(0, level));
+
+    if (clamped === 0) {
+      // Restore: the clean maps and colours come back.
+      this.model.traverse((obj) => this.applyDirtToMesh(obj as THREE.Mesh, 0));
+      return;
+    }
+
+    // The composite is baked per level bucket: the canvas work is too heavy
+    // for every slider tick.
+    const bucket = Math.max(1, Math.round(clamped * 4));
+    if (this.dirtBucket !== bucket) {
+      this.dirtBucket = bucket;
+      this.dirtTexture = buildDirtTexture(bucket / 4);
+    }
+
+    this.model.traverse((obj) => this.applyDirtToMesh(obj as THREE.Mesh, bucket / 4));
+  }
+
+  private dirtTexture: THREE.Texture | null = null;
+  private dirtBucket = 0;
+
+  private applyDirtToMesh(mesh: THREE.Mesh, level: number): void {
+    if (mesh.isMesh !== true) return;
+    const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    for (const mat of mats) {
+      const std = mat as THREE.MeshStandardMaterial;
+      if (!std.userData.cleanColor) {
+        std.userData.cleanColor = std.color.clone();
+      }
+      const clean = std.userData.cleanColor as THREE.Color;
+
+      if (level === 0) {
+        if (std.userData.hadDirtMap) {
+          std.map = std.userData.cleanMap as THREE.Texture | null;
+          std.userData.hadDirtMap = false;
+        }
+        std.color.copy(clean);
+        std.needsUpdate = true;
+        continue;
+      }
+
+      if (std.map) {
+        // Save the clean map once; swap in the dirt-composited clone. The
+        // composite is rebuilt when the level changed (the bucket id).
+        const bucket = Math.round(level * 4);
+        if (!std.userData.cleanMap) {
+          std.userData.cleanMap = std.map;
+        }
+        if (std.userData.dirtBucket !== bucket || !std.userData.dirtMap) {
+          std.userData.dirtMap = compositeDirt(std.userData.cleanMap as THREE.Texture, this.dirtTexture!, level);
+          std.userData.dirtBucket = bucket;
+        }
+        std.map = std.userData.dirtMap as THREE.Texture;
+        std.userData.hadDirtMap = true;
+        // The map carries the grunge; the colour tint adds level-scaled body.
+        const grunge = 0.25 * level;
+        std.color.setRGB(
+          clean.r * (1 - grunge),
+          clean.g * (1 - grunge * 0.95),
+          clean.b * (1 - grunge * 0.9),
+        );
+      } else {
+        // Untextured: colour-only approximation.
+        const grunge = 0.55 * level;
+        std.color.setRGB(
+          clean.r * (1 - grunge),
+          clean.g * (1 - grunge * 0.93),
+          clean.b * (1 - grunge * 0.85),
+        );
+      }
+
+      std.needsUpdate = true;
+    }
+  }
+
+  /**
    * SA ships an intact and a damaged variant of the same part. The game swaps
    * them; the preview must too: with the toggle on, the damaged variant replaces
    * the intact one instead of drawing both overlapping.
@@ -640,6 +726,133 @@ function countNodes(root: THREE.Object3D): number {
   let n = 0;
   root.traverse(() => n++);
   return n;
+}
+
+/** Tileable grunge noise (value noise, two octaves), 0..1. */
+function grungeAt(x: number, y: number, seed: number): number {
+  const hash = (ix: number, iy: number): number => {
+    let h = ix * 374761393 + iy * 668265263 + seed * 1442695040;
+    h = (h ^ (h >>> 13)) * 1274126177;
+    return ((h ^ (h >>> 16)) >>> 0) / 4294967295;
+  };
+  const smooth = (t: number) => t * t * (3 - 2 * t);
+  const valueNoise = (px: number, py: number): number => {
+    const ix = Math.floor(px), iy = Math.floor(py);
+    const fx = smooth(px - ix), fy = smooth(py - iy);
+    const a = hash(ix, iy), b = hash(ix + 1, iy), c = hash(ix, iy + 1), d = hash(ix + 1, iy + 1);
+    return a * (1 - fx) * (1 - fy) + b * fx * (1 - fy) + c * (1 - fx) * fy + d * fx * fy;
+  };
+  return valueNoise(x, y) * 0.6 + valueNoise(x * 2.7, y * 2.7) * 0.4;
+}
+
+/**
+ * Builds the dirt overlay texture (M8 L6): a 256x256 canvas with splotch
+ * clusters and downward streaks — mud splatter from the wheel arches, not a
+ * flat darkening. The alpha channel carries the grunge amount; `level` scales
+ * the density and the darkness.
+ */
+function buildDirtTexture(level: number): THREE.CanvasTexture {
+  const size = 256;
+  const density = 0.35 + 0.65 * level;
+  const canvas = document.createElement("canvas");
+  canvas.width = size;
+  canvas.height = size;
+  const ctx = canvas.getContext("2d")!;
+  ctx.clearRect(0, 0, size, size);
+
+  // Splotches: browns/greys with varying alpha, denser near the bottom edge
+  // (the game accumulates dirt low on the body).
+  const spots = Math.round(900 * density);
+  for (let i = 0; i < spots; i++) {
+    const nx = (i * 0.7301 + 0.31) % 1;
+    const ny = (i * 0.9137 + 0.77) % 1;
+    const x = nx * size;
+    const y = ny * size;
+    const n = grungeAt(nx * 6, ny * 6, i);
+    // Bias density downward.
+    const bias = 0.35 + 0.65 * ny;
+    if (n * bias < 0.42) continue;
+    const r = 1.5 + n * 7;
+    const brown = n * bias;
+    ctx.fillStyle = `rgba(${70 + brown * 40}, ${55 + brown * 30}, ${38 + brown * 22}, ${(0.35 + n * 0.5) * (0.4 + 0.6 * level)})`;
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // Streaks: vertical runs from the splotch clusters (rain/run-off marks).
+  const streaks = Math.round(140 * density);
+  for (let i = 0; i < streaks; i++) {
+    const nx = (i * 0.5171 + 0.13) % 1;
+    const ny = (i * 0.7717 + 0.53) % 1;
+    const n = grungeAt(nx * 9, ny * 9, i + 99);
+    if (n < 0.55) continue;
+    const x = nx * size;
+    const y = ny * size;
+    const len = 6 + n * 22;
+    const grad = ctx.createLinearGradient(x, y, x, y + len);
+    grad.addColorStop(0, `rgba(60, 48, 35, ${0.28 * n * level})`);
+    grad.addColorStop(1, "rgba(60, 48, 35, 0)");
+    ctx.fillStyle = grad;
+    ctx.fillRect(x, y, 1.5, len);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  return tex;
+}
+
+/**
+ * Composites the dirt overlay onto a copy of a material's diffuse map and
+ * returns the new texture (the original stays untouched for restore).
+ */
+function compositeDirt(map: THREE.Texture, dirt: THREE.Texture, level: number): THREE.Texture {
+  const src = map.image as HTMLImageElement | HTMLCanvasElement | ImageBitmap | undefined;
+  const w = src?.width ?? 256;
+  const h = src?.height ?? 256;
+  const canvas = document.createElement("canvas");
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext("2d")!;
+
+  if (src) {
+    ctx.drawImage(src as CanvasImageSource, 0, 0);
+  } else {
+    ctx.fillStyle = "#c8c8c8";
+    ctx.fillRect(0, 0, w, h);
+  }
+
+  // Draw the dirt overlay, tiled like the source map, in multiply mode. The
+  // level darkens the overlay further (the game's dirtLevel scales the
+  // dirt map's contribution).
+  const dirtCanvas = dirt.image as HTMLCanvasElement;
+  ctx.globalCompositeOperation = "multiply";
+  ctx.globalAlpha = 1;
+  for (let y = 0; y < h; y += dirtCanvas.height) {
+    for (let x = 0; x < w; x += dirtCanvas.width) {
+      ctx.drawImage(dirtCanvas, x, y);
+    }
+  }
+
+  // A level-scaled darkening pass: mud dulls the paint.
+  if (level > 0) {
+    ctx.globalCompositeOperation = "source-atop";
+    ctx.fillStyle = `rgba(58, 45, 32, ${0.35 * level})`;
+    ctx.fillRect(0, 0, w, h);
+  }
+
+  ctx.globalCompositeOperation = "source-over";
+  ctx.globalAlpha = 1;
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = map.wrapS;
+  tex.wrapT = map.wrapT;
+  tex.flipY = map.flipY;
+  // Keep the source's colour space: the composite is a diffuse map.
+  tex.colorSpace = map.colorSpace;
+  tex.needsUpdate = true;
+  return tex;
 }
 
 function disposeTree(root: THREE.Object3D): void {

@@ -6,11 +6,47 @@ using VehicleForge.Core.Reporting;
 namespace VehicleForge.Core.Packaging;
 
 /// <summary>
+/// User-editable add-on identity + handling options (M8 flow). Every value has
+/// a sensible default derived from the source; the UI always shows and lets
+/// the user change them (no silent auto-generation).
+/// </summary>
+/// <param name="GameName">Display name shown in-game (vehicles.meta gameName).</param>
+/// <param name="MakeName">Manufacturer (vehicles.meta vehicleMakeName, e.g. VAPID).</param>
+/// <param name="VehicleClass">Category (vehicles.meta vehicleClass, e.g. VC_SPORT).</param>
+/// <param name="HandlingMode">Stock (reuse the template vehicle's proven handling) or Sa (convert the SA handling.cfg entry).</param>
+/// <param name="Layout">vehicles.meta layout (default from the profile).</param>
+public sealed record AddonOptions(
+    string? GameName = null,
+    string? MakeName = null,
+    string? VehicleClass = null,
+    AddonHandlingMode HandlingMode = AddonHandlingMode.Stock,
+    string? Layout = null)
+{
+    /// <summary>Vehicle classes the game resolves for add-on cars (public schema names).</summary>
+    public static readonly IReadOnlyList<string> VehicleClasses = new[]
+    {
+        "VC_COMPACT", "VC_SEDAN", "VC_SUV", "VC_COUPE", "VC_MUSCLE", "VC_SPORT_CLASSIC",
+        "VC_SPORT", "VC_SUPER", "VC_MOTORCYCLE", "VC_OFF_ROAD", "VC_VAN", "VC_CYCLE",
+        "VC_BOAT", "VC_UTILITY", "VC_SERVICE", "VC_EMERGENCY", "VC_MILITARY",
+        "VC_COMMERCIAL", "VC_TRAIN", "VC_OPEN_WHEEL",
+    };
+}
+
+/// <summary>Where an add-on's handling comes from.</summary>
+public enum AddonHandlingMode
+{
+    /// <summary>Reuse the stock handling of the template vehicle (game-proven, D42).</summary>
+    Stock,
+
+    /// <summary>Convert the SA vehicle's own handling.cfg entry (performance carries over).</summary>
+    Sa,
+}
+
+/// <summary>
 /// Generates the meta set of an Enhanced vehicle add-on from authored
-/// templates (data\templates\) with the model name substituted: never copied
-/// from game files (LICENSING). Layout selection is per profile: 2-door cars
-/// get LAYOUT_STANDARD and no rear-door entries; 4-door cars get
-/// LAYOUT_STANDARD_4DOOR and seat rows 1/2.
+/// templates (data\templates\). Identity fields (display name, make, class,
+/// layout, handling source) come from <see cref="AddonOptions"/> — user-set,
+/// with derived defaults; nothing is silently auto-generated.
 /// </summary>
 public sealed class VehicleMetaGenerator
 {
@@ -48,11 +84,13 @@ public sealed class VehicleMetaGenerator
     private static string FindTemplatesDirectory()
     {
         // data\templates lives at the repo root next to the solution; fall back
-        // to a copy next to the exe (published layout).
+        // to a copy next to the exe (published layout) and to the repo root
+        // resolved upward from the binary (tests).
         var candidates = new[]
         {
             Path.Combine(Directory.GetCurrentDirectory(), "data", "templates"),
             Path.Combine(AppContext.BaseDirectory, "data", "templates"),
+            Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "data", "templates")),
         };
         return candidates.FirstOrDefault(Directory.Exists) ?? Path.Combine(Directory.GetCurrentDirectory(), "data", "templates");
     }
@@ -61,12 +99,18 @@ public sealed class VehicleMetaGenerator
     /// Generates the full meta set for a converted SA vehicle:
     /// vehicles.meta, handling.meta (from the SA entry), carvariations.meta,
     /// carcols.meta, vehiclelayouts.meta, dlctext.meta, contentunlocks.meta,
-    /// shop_vehicle.meta. The SA handling entry may be null (defaults only).
+    /// shop_vehicle.meta.
     /// </summary>
     /// <param name="saHandling">
-    /// The SA handling entry. When null, the vehicle keeps the stock handling
-    /// of the template vehicle (the game-proven route: a stock handling id in
-    /// vehicles.meta and an empty handling.meta) — see D42.
+    /// The SA handling entry (the user picked "convert the SA handling").
+    /// When null, the vehicle keeps the stock handling of the template vehicle
+    /// (the game-proven route: a stock handling id in vehicles.meta and an
+    /// empty handling.meta) — see D42.
+    /// </param>
+    /// <param name="options">
+    /// User-set identity values. Null fields fall back to derived defaults
+    /// (capitalized model name for game/make; VC_UTILITY for class; the
+    /// profile layout).
     /// </param>
     public Dictionary<string, string> Generate(
         Vehicle vehicle,
@@ -76,16 +120,18 @@ public sealed class VehicleMetaGenerator
         Report report,
         string? stockHandlingId = null,
         string? stockMakeName = null,
-        SaCarColours? saColours = null)
+        SaCarColours? saColours = null,
+        AddonOptions? options = null)
     {
         ArgumentNullException.ThrowIfNull(vehicle);
 
         var result = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
-        var layout = ProfileLayouts.TryGetValue(profile, out var l) ? l : "LAYOUT_STANDARD";
+        var layout = options?.Layout
+            ?? (ProfileLayouts.TryGetValue(profile, out var l) ? l : "LAYOUT_STANDARD");
         var seats = LayoutSeats.TryGetValue(layout, out var s) ? s : 2;
 
-        result["vehicles.meta"] = GenerateVehiclesMeta(modelName, layout, seats, stockHandlingId, stockMakeName, report);
+        result["vehicles.meta"] = GenerateVehiclesMeta(modelName, layout, seats, stockHandlingId, stockMakeName, report, options);
         result["handling.meta"] = GenerateHandlingMeta(modelName, saHandling, report, stockHandlingId);
         result["carvariations.meta"] = SubstituteModel(GenerateCarvariationsMeta(modelName, vehicle, report, saColours), modelName);
         result["carcols.meta"] = SubstituteModel(GenerateCarcolsMeta(modelName, report), modelName);
@@ -113,7 +159,7 @@ public sealed class VehicleMetaGenerator
     }
 
     private string GenerateVehiclesMeta(
-        string modelName, string layout, int seats, string? stockHandlingId, string? stockMakeName, Report report)
+        string modelName, string layout, int seats, string? stockHandlingId, string? stockMakeName, Report report, AddonOptions? options)
     {
         var t = LoadTemplate("vehicles.meta");
         t = t.Replace("{{MODEL}}", modelName);
@@ -123,13 +169,21 @@ public sealed class VehicleMetaGenerator
         // provides one (game-proven route), otherwise the add-on's own entry.
         t = t.Replace("{{HANDLING_ID}}", string.IsNullOrWhiteSpace(stockHandlingId) ? modelName : stockHandlingId);
 
-        t = t.Replace("{{GAME_NAME}}", string.IsNullOrWhiteSpace(stockMakeName)
-            ? char.ToUpperInvariant(modelName[0]) + modelName[1..]
-            : stockMakeName);
+        // Identity: user-set values (M8 flow) with derived defaults — the
+        // display name defaults to the capitalized model name, the make to the
+        // stock make when reusing stock handling (its audio/camera profiles
+        // match), else the model name. The UI always shows and can change them.
+        var defaultGameName = char.ToUpperInvariant(modelName[0]) + modelName[1..];
+        t = t.Replace("{{GAME_NAME}}", options?.GameName is { Length: > 0 } name ? name : defaultGameName);
+        t = t.Replace("{{MAKE_NAME}}", options?.MakeName is { Length: > 0 } make ? make
+            : string.IsNullOrWhiteSpace(stockMakeName) ? defaultGameName : stockMakeName);
 
-        // The make name: the stock make when known (the game-proven route),
-        // otherwise the model's own name.
-        t = t.Replace("{{MAKE_NAME}}", string.IsNullOrWhiteSpace(stockMakeName) ? char.ToUpperInvariant(modelName[0]) + modelName[1..] : stockMakeName);
+        // Category: user-selected vehicleClass; the template default is
+        // VC_UTILITY (kept when the UI sends nothing).
+        if (options?.VehicleClass is { Length: > 0 } vehicleClass)
+        {
+            t = ReplaceTag(t, "vehicleClass", vehicleClass);
+        }
 
         // The cover bound offsets: the stock vehicle's info when known.
         t = t.Replace("{{COVER_OFFSETS}}", string.IsNullOrWhiteSpace(stockHandlingId)
@@ -146,6 +200,13 @@ public sealed class VehicleMetaGenerator
         report.Info("VF-MET-100", $"Generated vehicles.meta for '{modelName}' (layout {layout}, {seats} seats).");
         return t;
     }
+
+    /// <summary>Replaces a whole element's value in the templated XML.</summary>
+    private static string ReplaceTag(string text, string tag, string value) =>
+        System.Text.RegularExpressions.Regex.Replace(
+            text,
+            $@"(<{tag}>)\s*[^<]*?(</{tag}>)",
+            $"${{1}}{value}${{2}}");
 
     private string GenerateCarvariationsMeta(string modelName, Vehicle vehicle, Report report, SaCarColours? saColours)
     {
