@@ -798,9 +798,13 @@ public sealed class SaToLegacyWriter
     private const uint ParamDiffuse = 4059966321;
     private const uint ParamNormal = 1186448975;
     private const uint ParamSpec = 1619499462;
+    private const uint ParamDirt = 2124031998;
+    private const uint ParamDamage = 3579349756;
 
     private const string NeutralNormalName = "vf_neutral_normal";
     private const string NeutralSpecName = "vf_neutral_spec";
+    private const string NeutralDirtName = "vf_neutral_dirt";
+    private const string NeutralDamageName = "vf_neutral_damage";
 
     /// <summary>
     /// Neutral maps written into the YTD so a shader with an SA diffuse has no body
@@ -833,6 +837,29 @@ public sealed class SaToLegacyWriter
             spec[i * 4 + 3] = 255;
         }
 
+        // Neutral dirt: black = zero dirt coverage (the game adds dirt via
+        // dirtLevel over time; SA vehicles start clean, and the map's value
+        // scales the dirt texture's visibility).
+        var dirt = new byte[8 * 8 * 4];
+        for (var i = 0; i < 8 * 8; i++)
+        {
+            dirt[i * 4] = 0;
+            dirt[i * 4 + 1] = 0;
+            dirt[i * 4 + 2] = 0;
+            dirt[i * 4 + 3] = 255;
+        }
+
+        // Neutral damage: white = undamaged (the damage map encodes dent
+        // deformation/damage; a plain un-damaged sheet is a constant).
+        var damage = new byte[8 * 8 * 4];
+        for (var i = 0; i < 8 * 8; i++)
+        {
+            damage[i * 4] = 255;
+            damage[i * 4 + 1] = 255;
+            damage[i * 4 + 2] = 255;
+            damage[i * 4 + 3] = 255;
+        }
+
         vehicle.AddTexture(new IrTexture
         {
             Name = NeutralNormalName,
@@ -851,7 +878,25 @@ public sealed class SaToLegacyWriter
             Pixels = spec,
             IsGenerated = true,
         });
-        report.Info("VF-SAW-318", "Added the neutral normal/spec maps for the SA surfaces.");
+        vehicle.AddTexture(new IrTexture
+        {
+            Name = NeutralDirtName,
+            Width = 8,
+            Height = 8,
+            Format = VehicleForge.Core.Ir.TextureFormat.Rgba8,
+            Pixels = dirt,
+            IsGenerated = true,
+        });
+        vehicle.AddTexture(new IrTexture
+        {
+            Name = NeutralDamageName,
+            Width = 8,
+            Height = 8,
+            Format = VehicleForge.Core.Ir.TextureFormat.Rgba8,
+            Pixels = damage,
+            IsGenerated = true,
+        });
+        report.Info("VF-SAW-318", "Added the neutral normal/spec/dirt/damage maps for the SA surfaces.");
     }
 
     private static void AssignGeometries(DrawableModel target, List<DrawableGeometry> geometries)
@@ -1709,6 +1754,16 @@ public sealed class SaToLegacyWriter
                     else if (paramHash == ParamSpec)
                     {
                         replacement = NeutralSpecName;
+                        replacementHash = JenkHash.GenHash(replacement);
+                    }
+                    else if (paramHash == ParamDirt)
+                    {
+                        replacement = NeutralDirtName;
+                        replacementHash = JenkHash.GenHash(replacement);
+                    }
+                    else if (paramHash == ParamDamage)
+                    {
+                        replacement = NeutralDamageName;
                         replacementHash = JenkHash.GenHash(replacement);
                     }
                 }
