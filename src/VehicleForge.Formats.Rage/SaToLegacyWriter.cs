@@ -1452,7 +1452,20 @@ public sealed class SaToLegacyWriter
         {
             if (ShaderRoleOf(vehicle, i) is { } shader)
             {
-                shadersByKey.TryAdd(ShaderKey(shader, vehicle.Materials[i]), (shader, vehicle.Materials[i].Textures.Diffuse));
+                var diffuse = vehicle.Materials[i].Textures.Diffuse;
+
+                // Lights: SA ships an off-state texture (vehiclelights128, mostly
+                // dark) and a separate on-state emissive layer (vehiclelightson128,
+                // bright). The V vehicle_lightsemissive shader has ONE DiffuseTex
+                // slot and expects the emissive layer — using the dark off-texture
+                // leaves the lens unlit (game test: only the corona dot glows).
+                if (shader.Equals("vehicle_lightsemissive", StringComparison.OrdinalIgnoreCase)
+                    && vehicle.Textures.Any(t => string.Equals(t.Name, "vehiclelightson128", StringComparison.OrdinalIgnoreCase)))
+                {
+                    diffuse = "vehiclelightson128";
+                }
+
+                shadersByKey.TryAdd(ShaderKey(shader, vehicle.Materials[i]), (shader, diffuse));
             }
         }
 
