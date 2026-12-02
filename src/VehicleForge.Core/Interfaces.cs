@@ -36,6 +36,10 @@ public interface IVehicleWriter
 public sealed record TransformContext
 {
     public required Settings Settings { get; init; }
+
+    /// <summary>The output model name (M8 liveries): livery textures are named
+    /// after it so the game resolves them; null = use the vehicle's own name.</summary>
+    public string? OutputName { get; init; }
 }
 
 /// <summary>An ordered, individually testable conversion step: IR in, IR out.</summary>

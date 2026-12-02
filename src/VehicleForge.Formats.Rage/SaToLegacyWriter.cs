@@ -8,6 +8,7 @@ using VehicleForge.Core.Reporting;
 using VehicleForge.Core.Transforms;
 using IrBone = VehicleForge.Core.Ir.Bone;
 using IrTexture = VehicleForge.Core.Ir.Texture;
+using IrModSlot = VehicleForge.Core.Ir.ModSlot;
 
 namespace VehicleForge.Formats.Rage;
 
@@ -94,6 +95,14 @@ public sealed class SaToLegacyWriter
         //    template geometry: their shader ids must be remapped into the new set,
         //    or CodeWalker/the game dereference a null shader (crash, verified M5).
         var shaderCount = ReplaceShaders(vehicle, drawable, fragment, report);
+
+        // 4b. M8 tuning: each mod part becomes its own drawable in the fragment's
+        //     DrawableArray — the game toggles these by the carcols modkit entries.
+        var modCount = WriteModParts(vehicle, fragment, drawable, report);
+        if (modCount == 0)
+        {
+            report.Info("VF-SAW-322", "No mod parts written (tuning off, or no harnessed/synthesized parts).");
+        }
 
         // 5. Bounding boxes of the drawable: recompute from the new geometry.
         UpdateBounds(drawable, report);
@@ -556,7 +565,8 @@ public sealed class SaToLegacyWriter
         foreach (var part in vehicle.Parts)
         {
             if (part.State != PartState.Intact || part.BoneIndex < 0 || part.BoneIndex >= vehicle.Skeleton.Count
-                || IsWheelTag(part.SemanticTag))
+                || IsWheelTag(part.SemanticTag)
+                || part.ModSlot != IrModSlot.None) // M8: mod parts go to their own drawables, not the body
             {
                 continue;
             }
@@ -1167,6 +1177,174 @@ public sealed class SaToLegacyWriter
 
     private static string ShaderKey(string role, Material material) =>
         UsesSaDiffuse(role) ? $"{role}|{material.Textures.Diffuse}" : role;
+
+    // ---- mod parts (M8 tuning) ----
+
+    /// <summary>
+    /// Writes every ModSlot-tagged part as its own drawable in the fragment's
+    /// DrawableArray: the game shows/hides these by the carcols modkit entries
+    /// (visibleMods modelName = the drawable name). The drawable is a shallow
+    /// copy of the root (skeleton/shaders stay shared), with geometry bound to
+    /// the V bone the mod slot attaches to (spoiler → boot, skirt → chassis, ...).
+    /// </summary>
+    private static int WriteModParts(Vehicle vehicle, FragType fragment, FragDrawable drawable, Report report)
+    {
+        var modParts = vehicle.Extras.TryGetValue("v.modParts", out var mpObj)
+            && mpObj is List<Dictionary<string, object>> list
+            ? list
+            : ModPartsFromVehicle(vehicle);
+
+        if (modParts.Count == 0)
+        {
+            return 0;
+        }
+
+        var bones = fragment.Drawable?.Skeleton?.Bones?.Items;
+        if (bones is null)
+        {
+            report.Warn("VF-SAW-323", "No skeleton for mod parts; they were skipped.", vehicle.Name);
+            return 0;
+        }
+
+        var boneIndexByName = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        for (var i = 0; i < bones.Length; i++)
+        {
+            if (bones[i].Name is { } boneName)
+            {
+                boneIndexByName.TryAdd(boneName, i);
+            }
+        }
+
+        // The vertex declaration to inherit.
+        var template = drawable.DrawableModels?.High?.FirstOrDefault()?.Geometries?.FirstOrDefault();
+        if (template?.VertexBuffer?.Info is null)
+        {
+            report.Warn("VF-SAW-323", "No vertex declaration for mod parts; they were skipped.", vehicle.Name);
+            return 0;
+        }
+
+        var geometryShader = vehicle.Extras.TryGetValue("v.geometryShader", out var gsObj)
+            && gsObj is Dictionary<DrawableGeometry, string> gs ? gs : [];
+
+        var world = ComputeWorldByIndex(vehicle);
+        var written = 0;
+        foreach (var mod in modParts)
+        {
+            var partName = (string)mod["name"];
+            var part = vehicle.Parts.FirstOrDefault(p => p.Name == partName);
+            if (part is null)
+            {
+                continue;
+            }
+
+            var attachBone = (string)mod["bone"];
+            if (!boneIndexByName.TryGetValue(attachBone, out var attachIndex))
+            {
+                attachIndex = 0;
+            }
+
+            var modDrawable = (FragDrawable)drawable.ShallowCopy();
+            modDrawable.Name = partName;
+            modDrawable.DrawableModels = new DrawableModelsBlock
+            {
+                High = [new DrawableModel { RenderMaskFlags = 0 }],
+            };
+            modDrawable.AllModels = [.. modDrawable.DrawableModels.High];
+
+            var placed = part.Meshes
+                .Where(m => m.LodLevel == 0 && m.Positions.Count > 0 && m.Indices.Count >= 3)
+                .Select(m => new PlacedMesh(m, world[part.BoneIndex], attachBone))
+                .ToList();
+            if (placed.Count == 0)
+            {
+                continue;
+            }
+
+            var unmapped = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var newGeometries = new List<DrawableGeometry>();
+            foreach (var group in placed.GroupBy(p => p.Mesh.MaterialIndex).OrderBy(g => g.Key))
+            {
+                foreach (var chunk in ChunkByVertexLimit(group.ToList()))
+                {
+                    var geometry = BuildGeometry(chunk, template, boneIndexByName, Fit.Identity, modDrawable, unmapped, report);
+                    if (geometry is null)
+                    {
+                        continue;
+                    }
+
+                    var shaderName = ShaderRoleOf(vehicle, group.Key);
+                    if (shaderName is not null)
+                    {
+                        geometryShader[geometry] = ShaderKey(shaderName, vehicle.Materials[group.Key]);
+                    }
+
+                    newGeometries.Add(geometry);
+                }
+            }
+
+            if (newGeometries.Count == 0)
+            {
+                continue;
+            }
+
+            AssignGeometries(modDrawable.DrawableModels!.High![0], newGeometries);
+            modDrawable.BuildRenderMasks();
+            UpdateBounds(modDrawable, report, $"Mod drawable '{partName}'");
+
+            // DrawableArray is the fragment's list of extra drawables the game
+            // addresses by NAME (carcols visibleMods modelName).
+            fragment.DrawableArray ??= new ResourcePointerArray64<FragDrawable>();
+            FragDrawable[] array;
+            if (fragment.DrawableArray.data_items is { Length: > 0 } existing)
+            {
+                array = new FragDrawable[existing.Length + 1];
+                existing.CopyTo(array, 0);
+                array[^1] = modDrawable;
+            }
+            else
+            {
+                array = [modDrawable];
+            }
+
+            fragment.DrawableArray.data_items = array;
+            written++;
+        }
+
+        vehicle.Extras["v.geometryShader"] = geometryShader;
+        report.Info("VF-SAW-324", $"Mod drawables written: {written} ({string.Join(", ", modParts.Select(m => (string)m["name"]))}).");
+        return written;
+    }
+
+    /// <summary>Mod-part facts from the IR parts (fallback when the step's extras are absent).</summary>
+    private static List<Dictionary<string, object>> ModPartsFromVehicle(Vehicle vehicle)
+    {
+        var result = new List<Dictionary<string, object>>();
+        foreach (var part in vehicle.Parts.Where(p => p.ModSlot != IrModSlot.None))
+        {
+            result.Add(new Dictionary<string, object>
+            {
+                ["name"] = part.Name,
+                ["slot"] = part.ModSlot.ToString(),
+                ["bone"] = ModAttachBone(part.ModSlot),
+                ["synthesized"] = false,
+            });
+        }
+
+        return result;
+    }
+
+    /// <summary>The V bone each mod slot attaches to (the bone the part rotates with).</summary>
+    private static string ModAttachBone(IrModSlot slot) => slot switch
+    {
+        IrModSlot.Spoiler => "boot",
+        IrModSlot.Bonnet => "bonnet",
+        IrModSlot.BumperFront => "bumper_f",
+        IrModSlot.BumperRear => "bumper_r",
+        IrModSlot.Skirt => "chassis",
+        IrModSlot.Exhaust => "chassis",
+        _ => "chassis",
+    };
+
 
     /// <summary>
     /// The shader key of a wheel geometry. The game draws the wheel child with the

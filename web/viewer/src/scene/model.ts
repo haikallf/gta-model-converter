@@ -261,3 +261,22 @@ export const DEFAULT_PAINTS: Record<"Primary" | "Secondary", string> = {
   Primary: "#3F4B5B",
   Secondary: "#20242A",
 };
+
+/** The paint skin the preview shows (M8 L7 livery preview). */
+export type LiveryMode = "original" | "neutral";
+
+/**
+ * Whether the colour pickers can tint the shown skin.
+ *
+ * The game tints the paint through the colour indices; a skin whose colour is
+ * BAKED into the texture ignores that tint — exactly what the pickers must
+ * reproduce. The repaintable base (the neutralized skin the conversion
+ * produces) always tints.
+ */
+export function canTintSkin(
+  options: { bakedPaint: boolean; mode: LiveryMode; tintableByDefault?: boolean },
+): boolean {
+  if (options.mode === "neutral") return true;
+  if (options.bakedPaint) return false;
+  return options.tintableByDefault ?? true;
+}

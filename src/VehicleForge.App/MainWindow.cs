@@ -361,6 +361,8 @@ public sealed class MainWindow : Window, IDisposable
                     args?.GetProperty("target").GetString()),
                 "stageGlb" => _engine.StageGlb(args?.GetString() ?? string.Empty),
                 "getHandlingPreview" => _engine.GetHandlingPreview(args?.GetString() ?? string.Empty),
+                "analyzeTuning" => _engine.AnalyzeTuning(args?.GetString() ?? string.Empty),
+                "getLiveryPreview" => _engine.GetLiveryPreview(args?.GetString() ?? string.Empty),
                 "generateDamage" => GenerateDamage(args),
                 _ => null,
             };

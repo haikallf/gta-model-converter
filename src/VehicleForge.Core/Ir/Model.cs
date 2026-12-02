@@ -21,6 +21,21 @@ public enum PartState
     Damaged,
 }
 
+/// <summary>Tuning (mod-shop) slot a part becomes when mod kits are enabled.</summary>
+public enum ModSlot
+{
+    None,
+    Spoiler,
+    BumperFront,
+    BumperRear,
+    Skirt,
+    Exhaust,
+    Bonnet,
+    Roof,
+    Grille,
+    Intercooler,
+}
+
 /// <summary>Semantic role of a material, format-independent.</summary>
 public enum MaterialRole
 {
@@ -179,6 +194,9 @@ public sealed class Part
     public int BoneIndex { get; set; } = -1;
 
     public PartState State { get; set; } = PartState.Intact;
+
+    /// <summary>Tuning slot this part fills (set by ModPartsStep; 0 = not a mod part).</summary>
+    public ModSlot ModSlot { get; set; } = ModSlot.None;
 
     public List<Mesh> Meshes { get; } = [];
 

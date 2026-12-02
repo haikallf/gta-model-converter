@@ -15,12 +15,16 @@ namespace VehicleForge.Core.Packaging;
 /// <param name="VehicleClass">Category (vehicles.meta vehicleClass, e.g. VC_SPORT).</param>
 /// <param name="HandlingMode">Stock (reuse the template vehicle's proven handling) or Sa (convert the SA handling.cfg entry).</param>
 /// <param name="Layout">vehicles.meta layout (default from the profile).</param>
+/// <param name="ModParts">M8 tuning: mod-shop parts the carcols modkit exposes (from ModPartsStep).</param>
+/// <param name="Liveries">M8 paint-as-livery: livery texture names (from PaintAsLiveryStep).</param>
 public sealed record AddonOptions(
     string? GameName = null,
     string? MakeName = null,
     string? VehicleClass = null,
     AddonHandlingMode HandlingMode = AddonHandlingMode.Stock,
-    string? Layout = null)
+    string? Layout = null,
+    IReadOnlyList<Dictionary<string, object>>? ModParts = null,
+    IReadOnlyList<string>? Liveries = null)
 {
     /// <summary>Vehicle classes the game resolves for add-on cars (public schema names).</summary>
     public static readonly IReadOnlyList<string> VehicleClasses = new[]
@@ -133,8 +137,8 @@ public sealed class VehicleMetaGenerator
 
         result["vehicles.meta"] = GenerateVehiclesMeta(modelName, layout, seats, stockHandlingId, stockMakeName, report, options);
         result["handling.meta"] = GenerateHandlingMeta(modelName, saHandling, report, stockHandlingId);
-        result["carvariations.meta"] = SubstituteModel(GenerateCarvariationsMeta(modelName, vehicle, report, saColours), modelName);
-        result["carcols.meta"] = SubstituteModel(GenerateCarcolsMeta(modelName, report), modelName);
+        result["carvariations.meta"] = SubstituteModel(GenerateCarvariationsMeta(modelName, vehicle, report, saColours, options), modelName);
+        result["carcols.meta"] = SubstituteModel(GenerateCarcolsMeta(modelName, vehicle, report, options), modelName);
         result["vehiclelayouts.meta"] = LoadTemplate("vehiclelayouts.meta");
         result["dlctext.meta"] = GenerateDlctextMeta(modelName, report);
         result["contentunlocks.meta"] = SubstituteModel(LoadTemplate("contentunlocks.meta"), modelName);
@@ -208,7 +212,7 @@ public sealed class VehicleMetaGenerator
             $@"(<{tag}>)\s*[^<]*?(</{tag}>)",
             $"${{1}}{value}${{2}}");
 
-    private string GenerateCarvariationsMeta(string modelName, Vehicle vehicle, Report report, SaCarColours? saColours)
+    private string GenerateCarvariationsMeta(string modelName, Vehicle vehicle, Report report, SaCarColours? saColours, AddonOptions? options)
     {
         var t = LoadTemplate("carvariations.meta");
         t = t.Replace("{{MODEL}}", modelName);
@@ -242,16 +246,126 @@ public sealed class VehicleMetaGenerator
                 $"Paint finishing: {substituted} carvariations colour item(s) set from the SA carcols pairs.");
         }
 
+        // M8 paint-as-livery: when the skin set replaces the default 6, the
+        // carvariations livery flags must match its count (a true flag selects
+        // that livery for the colour item).
+        if (options?.Liveries is { Count: > 0 })
+        {
+            t = TrimVariationLiveries(t, options.Liveries.Count);
+        }
+
         report.Info("VF-MET-101", $"Generated carvariations.meta for '{modelName}'.");
         return t;
     }
 
-    private string GenerateCarcolsMeta(string modelName, Report report)
+    /// <summary>Trims each colour item's livery flag list to the real livery count.</summary>
+    private static string TrimVariationLiveries(string text, int liveryCount)
     {
+        var pattern = new System.Text.RegularExpressions.Regex(
+            @"<liveries>\s*(?:<Item value=""(?:true|false)""\s*/>\s*)+</liveries>",
+            System.Text.RegularExpressions.RegexOptions.Singleline);
+        return pattern.Replace(text, match =>
+        {
+            var flags = string.Join("            ", Enumerable.Range(0, Math.Max(0, liveryCount))
+                .Select(i => $"<Item value=\"{(i == 0 ? "true" : "false")}\" />{System.Environment.NewLine}          "));
+            return $"<liveries>{System.Environment.NewLine}            {flags}</liveries>";
+        });
+    }
+
+    private string GenerateCarcolsMeta(string modelName, Vehicle vehicle, Report report, AddonOptions? options)
+    {
+        var modParts = options?.ModParts;
+        var liveries = options?.Liveries;
         var t = LoadTemplate("carcols.meta");
         t = t.Replace("{{MODEL}}", modelName);
+
+        // M8 tuning: the modkit's visibleMods. Each mod part (harnessed SA upgrade
+        // frame or synthesized) becomes one shop entry; the modelName matches the
+        // drawable name the writer emitted, so the game toggles the right mesh.
+        if (modParts is { Count: > 0 })
+        {
+            var sb = new StringBuilder();
+            sb.AppendLine("      <visibleMods>");
+            foreach (var mod in modParts)
+            {
+                var name = (string)mod["name"];
+                var slot = (string)mod["slot"];
+                sb.AppendLine("        <Item>");
+                sb.AppendLine($"          <modelName>{name}</modelName>");
+                sb.AppendLine($"          <modShopLabel>{name.ToUpperInvariant()}</modShopLabel>");
+                sb.AppendLine("          <linkedModels />");
+                sb.AppendLine("          <turnOffBones />");
+                sb.AppendLine($"          <type>{ModSlotType(slot)}</type>");
+                sb.AppendLine($"          <bone>{ModSlotBone(slot)}</bone>");
+                sb.AppendLine("          <collisionBone>chassis</collisionBone>");
+                sb.AppendLine("          <cameraPos>VMCP_DEFAULT</cameraPos>");
+                sb.AppendLine("          <audioApply value=\"1.000000\" />");
+                sb.AppendLine("          <weight value=\"0\" />");
+                sb.AppendLine("          <turnOffExtra value=\"false\" />");
+                sb.AppendLine("          <disableBonnetCamera value=\"false\" />");
+                sb.AppendLine("          <allowBonnetSlide value=\"true\" />");
+                sb.AppendLine("        </Item>");
+            }
+
+            sb.AppendLine("      </visibleMods>");
+            t = ReplaceElement(t, "visibleMods", sb.ToString());
+            report.Info("VF-MET-105", $"Modkit: {modParts.Count} visible mod entry(ies) written for '{modelName}'.");
+        }
+
+        // M8 paint-as-livery: the livery names the carvariations liveries list
+        // references (the neutralized skin set, not the default 6).
+        if (liveries is { Count: > 0 })
+        {
+            var sb = new StringBuilder();
+            sb.AppendLine("      <liveryNames>");
+            foreach (var livery in liveries)
+            {
+                sb.AppendLine($"        <Item>{livery}</Item>");
+            }
+
+            sb.AppendLine("      </liveryNames>");
+            t = ReplaceElement(t, "liveryNames", sb.ToString());
+            report.Info("VF-MET-106", $"Liveries: {liveries.Count} name(s) written for '{modelName}'.");
+        }
+
         report.Info("VF-MET-102", $"Generated carcols.meta for '{modelName}'.");
         return t;
+    }
+
+    /// <summary>The carcols mod-slot type for an IR mod slot.</summary>
+    private static string ModSlotType(string slot) => slot switch
+    {
+        "Spoiler" => "VMT_SPOILER",
+        "BumperFront" => "VMT_BUMPER_F",
+        "BumperRear" => "VMT_BUMPER_R",
+        "Skirt" => "VMT_SKIRT",
+        "Exhaust" => "VMT_EXHAUST",
+        "Bonnet" => "VMT_BONNET",
+        "Roof" => "VMT_ROOF",
+        "Grille" => "VMT_GRILLE",
+        "Intercooler" => "VMT_INTERCOOLER",
+        _ => "VMT_SPOILER",
+    };
+
+    /// <summary>The bone the mod slot attaches to (matches the writer's attach bone).</summary>
+    private static string ModSlotBone(string slot) => slot switch
+    {
+        "Spoiler" => "boot",
+        "Bonnet" => "bonnet",
+        "BumperFront" => "bumper_f",
+        "BumperRear" => "bumper_r",
+        _ => "chassis",
+    };
+
+    /// <summary>Replaces a whole element (self-closing or paired) with new content.</summary>
+    private static string ReplaceElement(string text, string element, string replacement)
+    {
+        var pattern = $@"(<{element}\s*/>)|(<{element}>.*?</{element}>)";
+        return System.Text.RegularExpressions.Regex.Replace(
+            text,
+            pattern,
+            replacement.TrimEnd(),
+            System.Text.RegularExpressions.RegexOptions.Singleline);
     }
 
     private string GenerateDlctextMeta(string modelName, Report report)

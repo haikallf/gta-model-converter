@@ -141,10 +141,16 @@ public static class MetaValidator
         if (parsed.TryGetValue("carcols.meta", out var carcolsDoc))
         {
             var liveries = carcolsDoc.Descendants("liveryNames").Descendants("Item").Select(e => e.Value).ToList();
-            if (liveries.Count == 0 || !liveries.Any(l => l.StartsWith(modelName + "_", StringComparison.OrdinalIgnoreCase)))
+            // M8: liveries are either the default <model>_LVn set or the
+            // paint-as-livery <model>_sign_n set — both reference the model.
+            var referencesModel = liveries.Any(l =>
+                l.StartsWith(modelName + "_", StringComparison.OrdinalIgnoreCase)
+                && (l.Contains("_LV", StringComparison.OrdinalIgnoreCase)
+                    || l.Contains("_sign_", StringComparison.OrdinalIgnoreCase)));
+            if (liveries.Count == 0 || !referencesModel)
             {
                 report.Error("VF-VAL-319",
-                    $"carcols.meta livery names do not reference model '{modelName}' (expected '{modelName}_LV1' style).");
+                    $"carcols.meta livery names do not reference model '{modelName}' (expected '{modelName}_LV1' or '{modelName}_sign_1' style).");
                 clean = false;
             }
         }

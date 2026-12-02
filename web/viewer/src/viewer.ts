@@ -1,24 +1,26 @@
 import * as THREE from "three";
 import { OrbitControls } from "three/examples/jsm/controls/OrbitControls.js";
-import type { PaintChannel } from "./scene/model.js";
-import { DEFAULT_PAINTS, parseHexColor } from "./scene/model.js";
+  import type { PaintChannel } from "./scene/model.js";
+  import { DEFAULT_PAINTS, parseHexColor, canTintSkin, type LiveryMode } from "./scene/model.js";
 
-export type ViewerLightPreset = "studio" | "outdoor" | "top";
+  export type ViewerLightPreset = "studio" | "outdoor" | "top";
 
-/** Camera presets for the viewer toolbar (11-ui-revamp-plan.md §4.3). */
-export type CameraPreset = "front" | "side" | "top" | "three-quarter" | "frame" | "reset";
+  /** Camera presets for the viewer toolbar (11-ui-revamp-plan.md §4.3). */
+  export type CameraPreset = "front" | "side" | "top" | "three-quarter" | "frame" | "reset";
 
-export interface ViewerToggles {
-  wireframe: boolean;
-  textures: boolean;
-  normals: boolean;
-  bones: boolean;
-  boundingBox: boolean;
-  groundShadow: boolean;
-  grid: boolean;
-  /** Show the damaged (`_dam`) variants of parts that also have an intact version. */
-  damaged: boolean;
-}
+  export interface ViewerToggles {
+    wireframe: boolean;
+    textures: boolean;
+    normals: boolean;
+    bones: boolean;
+    boundingBox: boolean;
+    groundShadow: boolean;
+    grid: boolean;
+    /** Show the damaged (`_dam`) variants of parts that also have an intact version. */
+    damaged: boolean;
+  }
+
+  export type { LiveryMode };
 
 export const DEFAULT_TOGGLES: ViewerToggles = {
   wireframe: false,
@@ -197,6 +199,10 @@ export class Viewer {
         if (channel === "Primary" || channel === "Secondary") {
           paintMaterialNames.add(mat.uuid);
           mat.userData.paintChannel = channel;
+          // Remember the untinted colour: the baked skin must render with it.
+          if (!mat.userData.baseColor) {
+            mat.userData.baseColor = (mat as THREE.MeshStandardMaterial).color.clone();
+          }
         }
         for (const v of Object.values(mat)) {
           if (v && (v as THREE.Texture).isTexture) textures.add(v as THREE.Texture);
@@ -455,8 +461,10 @@ export class Viewer {
   applyPaint(colors: { Primary?: string; Secondary?: string }): void {
     this.invalidate();
     if (!this.model) return;
-    const primary = parseHexColor(colors.Primary ?? DEFAULT_PAINTS.Primary);
-    const secondary = parseHexColor(colors.Secondary ?? DEFAULT_PAINTS.Secondary);
+    // Remember the choice: switching the livery skin re-applies it.
+    this.paintColors = { ...this.paintColors, ...colors };
+    const primary = parseHexColor(this.paintColors.Primary ?? DEFAULT_PAINTS.Primary);
+    const secondary = parseHexColor(this.paintColors.Secondary ?? DEFAULT_PAINTS.Secondary);
     this.model.traverse((obj) => {
       const mesh = obj as THREE.Mesh;
       if (mesh.isMesh !== true) return;
@@ -465,12 +473,117 @@ export class Viewer {
         const std = mat as THREE.MeshStandardMaterial;
         const channel = std.userData?.paintChannel as PaintChannel | undefined;
         if (channel === "Primary" && primary) {
-          std.color.setRGB(primary[0], primary[1], primary[2]);
+          // M8 L7: on a BAKED skin the colour pickers do nothing — that is
+          // what the game does (the texture overrides the tint). They work on
+          // a tintable skin and on the repaintable base.
+          if (canTintSkin({ bakedPaint: !this.canTintPaint, mode: this.liveryMode })) {
+            std.color.setRGB(primary[0], primary[1], primary[2]);
+          } else {
+            std.color.copy((std.userData.baseColor as THREE.Color | undefined) ?? std.color);
+          }
         } else if (channel === "Secondary" && secondary) {
-          std.color.setRGB(secondary[0], secondary[1], secondary[2]);
+          if (canTintSkin({ bakedPaint: !this.canTintPaint, mode: this.liveryMode })) {
+            std.color.setRGB(secondary[0], secondary[1], secondary[2]);
+          } else {
+            std.color.copy((std.userData.baseColor as THREE.Color | undefined) ?? std.color);
+          }
         }
       }
     });
+  }
+
+  /**
+   * M8 L7: the paint-as-livery preview. "neutral" swaps every paint material's
+   * diffuse map for the supplied repaintable skin (a data URL) so the colour
+   * pickers tint it live — what Los Santos Customs will do in-game. "original"
+   * restores the baked skin. Only the paint-channel materials are touched.
+   */
+  applyLivery(mode: LiveryMode, neutralDataUrl?: string, textureName?: string): void {
+    this.invalidate();
+    if (!this.model) return;
+
+    if (mode === "original" || !neutralDataUrl) {
+      this.model.traverse((obj) => this.restoreLiveryMap(obj as THREE.Mesh));
+      this.liveryMode = "original";
+      // The baked skin renders untinted again.
+      this.applyPaint(this.paintColors);
+      return;
+    }
+
+    // The neutral skin texture is loaded once and shared by every paint material.
+    if (!this.neutralSkin || this.neutralSkinName !== (textureName ?? "")) {
+      this.neutralSkin?.dispose();
+      this.neutralSkin = null;
+      new THREE.TextureLoader().load(
+        neutralDataUrl,
+        (tex) => {
+          tex.flipY = false; // glTF UVs, same convention as the exported maps
+          tex.colorSpace = THREE.SRGBColorSpace;
+          this.neutralSkin = tex;
+          this.neutralSkinName = textureName ?? "";
+          if (this.liveryMode === "neutral") {
+            // The mode may already be set (async load): re-apply.
+            this.applyLivery("neutral", neutralDataUrl, textureName);
+          }
+        },
+        undefined,
+        () => this.host.onError?.("The repaintable skin could not be loaded."),
+      );
+    }
+
+    this.liveryMode = "neutral";
+    this.model.traverse((obj) => {
+      const mesh = obj as THREE.Mesh;
+      if (mesh.isMesh !== true) return;
+      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      for (const mat of mats) {
+        const std = mat as THREE.MeshStandardMaterial;
+        const channel = std.userData?.paintChannel as PaintChannel | undefined;
+        if (channel !== "Primary" && channel !== "Secondary") continue;
+        if (!std.userData.liveryOriginalMap) {
+          std.userData.liveryOriginalMap = std.map;
+        }
+        if (this.neutralSkin) {
+          std.map = this.neutralSkin;
+          std.needsUpdate = true;
+        }
+      }
+    });
+
+    // The repaintable base takes the picker's colour right away.
+    this.applyPaint(this.paintColors);
+  }
+
+  private liveryMode: LiveryMode = "original";
+  private neutralSkin: THREE.Texture | null = null;
+  private neutralSkinName = "";
+  private paintColors: { Primary?: string; Secondary?: string } = {};
+
+  /**
+   * Whether the game's colour tint can show through the paint at all.
+   * Default true (a normal, tintable model). The app sets it false for a
+   * car whose paint is baked into the texture: the pickers then do nothing on
+   * the baked skin — exactly like the game — and only work once the
+   * repaintable base is shown.
+   */
+  setPaintTintable(tintable: boolean): void {
+    this.canTintPaint = tintable;
+    this.applyPaint(this.paintColors);
+  }
+
+  private canTintPaint = true;
+
+  private restoreLiveryMap(mesh: THREE.Mesh): void {
+    if (mesh.isMesh !== true) return;
+    const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+    for (const mat of mats) {
+      const std = mat as THREE.MeshStandardMaterial;
+      if (std.userData.liveryOriginalMap !== undefined) {
+        std.map = std.userData.liveryOriginalMap as THREE.Texture | null;
+        std.userData.liveryOriginalMap = undefined;
+        std.needsUpdate = true;
+      }
+    }
   }
 
   /**
@@ -691,6 +804,8 @@ export class Viewer {
     this.disposed = true;
     cancelAnimationFrame(this.rafId);
     this.clear();
+    this.neutralSkin?.dispose();
+    this.neutralSkin = null;
     this.controls.dispose();
     this.renderer.dispose();
   }

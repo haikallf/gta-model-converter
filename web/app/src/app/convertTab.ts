@@ -24,11 +24,13 @@ interface TargetOption {
   requireNewName?: boolean;
   /** The add-on target exposes identity/handling customization. */
   isAddon?: boolean;
+  /** An SA target: tuning + paint-as-livery options apply. */
+  isSa?: boolean;
 }
 
 const SA_TARGETS: TargetOption[] = [
-  { id: "enhanced-addon", label: "GTA V Enhanced — add-on", description: "A dlc.rpf add-on pack for the onigiri loader; spawns as a NEW vehicle.", needsName: true, requireNewName: true, isAddon: true },
-  { id: "legacy", label: "GTA V Legacy", description: "A .yft/.ytd pair for GTA V Legacy.", needsName: false },
+  { id: "enhanced-addon", label: "GTA V Enhanced — add-on", description: "A dlc.rpf add-on pack for the onigiri loader; spawns as a NEW vehicle.", needsName: true, requireNewName: true, isAddon: true, isSa: true },
+  { id: "legacy", label: "GTA V Legacy", description: "A .yft/.ytd pair for GTA V Legacy.", needsName: false, isSa: true },
   { id: "preview", label: "Nothing (already viewing)", description: "Stay in the viewer; nothing is written.", needsName: false },
 ];
 
@@ -68,6 +70,12 @@ export function renderConvertTab(
   let vehicleClass = "VC_UTILITY";
   let handlingMode: "stock" | "sa" = "stock";
   let handlingPreview: import("../bridge/bridge.js").BridgeHandlingPreview | null = null;
+  // M8: tuning (mod parts) and paint-as-livery, on by default.
+  let tuning = true;
+  let liveries = true;
+  let tuningAnalysis: import("../bridge/bridge.js").BridgeTuningAnalysis | null = null;
+  let liveryPreview: import("../bridge/bridge.js").BridgeLiveryPreview | null = null;
+  let liveryPreviewRequested = false;
 
   /** Arm the tab after a model was imported (path is known). */
   function armFor(path: string): void {
@@ -81,6 +89,11 @@ export function renderConvertTab(
     vehicleClass = "VC_UTILITY";
     handlingMode = "stock";
     handlingPreview = null;
+    tuning = true;
+    liveries = true;
+    tuningAnalysis = null;
+    liveryPreview = null;
+    liveryPreviewRequested = false;
     void detect();
   }
 
@@ -93,6 +106,17 @@ export function renderConvertTab(
         if (!outDir) outDir = s.outputPath ?? "";
         render();
       }).catch(() => undefined);
+    }
+
+    // M8 L7: the tuning/paint analysis for SA sources (what can be harnessed,
+    // what would be synthesized, whether the paint is baked).
+    if (result.ok && result.format === "sa") {
+      void bridge.analyzeTuning(sourcePath).then((analysis) => {
+        tuningAnalysis = analysis;
+        render();
+      }).catch(() => undefined);
+    } else {
+      tuningAnalysis = null;
     }
 
     await refreshChecks();
@@ -228,6 +252,10 @@ export function renderConvertTab(
           </div>
         </div>` : ""}
 
+      ${target?.isSa || target?.isAddon ? html`
+        <span class="field-label">Tuning &amp; paint</span>
+        ${renderTuningCard()}` : ""}
+
       <div class="field">
         <span class="field-label">Output folder</span>
         <div class="row">
@@ -327,6 +355,43 @@ export function renderConvertTab(
       });
     }
 
+    // M8: tuning / paint-as-livery toggles.
+    const tuningToggle = body.querySelector("#tab-tuning-toggle") as HTMLInputElement | null;
+    tuningToggle?.addEventListener("change", () => {
+      tuning = tuningToggle.checked;
+      render();
+    });
+
+    const liveriesToggle = body.querySelector("#tab-liveries-toggle") as HTMLInputElement | null;
+    liveriesToggle?.addEventListener("change", () => {
+      liveries = liveriesToggle.checked;
+      render();
+    });
+
+    // The before/after livery preview (fetched once, on first click).
+    body.querySelector("#tab-livery-preview-btn")?.addEventListener("click", () => {
+      if (!sourcePath) return;
+
+      // Clicking again hides the preview.
+      if (liveryPreview) {
+        liveryPreview = null;
+        render();
+        return;
+      }
+
+      if (liveryPreviewRequested) return;
+      liveryPreviewRequested = true;
+      void bridge.getLiveryPreview(sourcePath).then((preview) => {
+        liveryPreview = preview;
+        liveryPreviewRequested = false;
+        render();
+      }).catch(() => {
+        liveryPreview = { ok: false, error: "The preview could not be generated." };
+        liveryPreviewRequested = false;
+        render();
+      });
+    });
+
     const outInput = body.querySelector("#tab-convert-out") as HTMLInputElement | null;
     outInput?.addEventListener("input", () => {
       outDir = outInput.value.trim();
@@ -374,6 +439,8 @@ export function renderConvertTab(
         makeName: target.isAddon ? makeName || undefined : undefined,
         vehicleClass: target.isAddon ? vehicleClass : undefined,
         handlingMode: target.isAddon ? handlingMode : undefined,
+        tuning: target.isSa || target.isAddon ? (tuning ? "on" : "off") : undefined,
+        liveries: target.isSa || target.isAddon ? (liveries ? "on" : "off") : undefined,
       });
       converting = false;
       if (result.ok) {
@@ -390,6 +457,110 @@ export function renderConvertTab(
       render();
       toast({ title: String(err), kind: "error" });
     }
+  }
+
+  /** Human labels for the mod slots the analysis reports. */
+  const SLOT_LABELS: Record<string, string> = {
+    Spoiler: "spoiler",
+    BumperFront: "front bumper",
+    BumperRear: "rear bumper",
+    Skirt: "side skirts",
+    Exhaust: "exhaust",
+    Bonnet: "bonnet",
+  };
+
+  function slotLabel(slot: string): string {
+    return SLOT_LABELS[slot] ?? slot.toLowerCase();
+  }
+
+  /**
+   * The tuning & paint card: the CTA that shows WHAT this specific car gets —
+   * slots the SA source already carries (harnessed, real geometry), slots that
+   * would be generated to fit the car (synthesized), and the repaintability
+   * of its paint. The livery row expands into a before/after preview.
+   */
+  function renderTuningCard(): string {
+    const analysis = tuningAnalysis;
+    if (!bridge.available) {
+      return html`
+        <div class="tuning-card">
+          <label class="toggle-line">
+            <input type="checkbox" id="tab-tuning-toggle" ${tuning ? "checked" : ""} />
+            <span><span class="check-label">Tuning parts</span></span>
+          </label>
+          <label class="toggle-line">
+            <input type="checkbox" id="tab-liveries-toggle" ${liveries ? "checked" : ""} />
+            <span><span class="check-label">Make paint changeable</span></span>
+          </label>
+        </div>`;
+    }
+
+    if (analysis && !analysis.ok) {
+      return `<div class="text-faint text-xs">${escapeHtml(analysis.error ?? "Tuning analysis failed.")}</div>`;
+    }
+
+    const harnessed = analysis?.harnessedSlots ?? [];
+    const synthesized = analysis?.synthesizedSlots ?? [];
+    const canPaint = analysis?.canMakeLiveries ?? false;
+    const hasBaked = analysis?.hasBakedPaint ?? false;
+    const paintCount = analysis?.paintMaterialCount ?? 0;
+
+    return html`
+      <div class="tuning-card glass">
+        <label class="toggle-line">
+          <input type="checkbox" id="tab-tuning-toggle" ${tuning ? "checked" : ""} />
+          <span>
+            <span class="check-label">Tuning parts ${tuning ? "" : "(off)"}</span>
+            <span class="text-faint text-2xs">
+              ${analysis === null ? "analyzing what this car can take…" : html`
+                ${harnessed.length ? html`${harnessed.length} part${harnessed.length > 1 ? "s" : ""} from the model: ${escapeHtml(harnessed.map(slotLabel).join(", "))}.` : "No tuning parts in the source."}
+                ${synthesized.length ? html` Would generate to fit: ${escapeHtml(synthesized.map(slotLabel).join(", "))}.` : ""}
+              `}
+            </span>
+          </span>
+        </label>
+        ${tuning && analysis !== null && harnessed.length + synthesized.length === 0 ? html`
+          <div class="check-detail text-2xs">This car has no tuning parts and none can be fitted.</div>` : ""}
+
+        <label class="toggle-line">
+          <input type="checkbox" id="tab-liveries-toggle" ${liveries ? "checked" : ""} />
+          <span>
+            <span class="check-label">Make paint changeable ${liveries ? "" : "(off)"}</span>
+            <span class="text-faint text-2xs">
+              ${analysis === null ? "analyzing the paint…" : canPaint
+                ? (liveries
+                  ? "The paint is baked into the texture; it becomes a livery + a neutral base so the colour can be changed."
+                  : "Off: the baked paint stays as it is (the colour cannot be changed in-game).")
+                : paintCount === 0
+                  ? "No paint materials found; the colour already comes from the game."
+                  : "The paint is already tintable (grey skin) — the colour can be changed as it is."}
+            </span>
+          </span>
+        </label>
+        ${liveries && canPaint ? html`
+          <button class="btn btn-sm tuning-preview-btn" id="tab-livery-preview-btn">
+            ${liveryPreview === null ? "Preview the repaintable look" : "Hide the preview"}
+          </button>` : ""}
+        ${!canPaint && analysis !== null && paintCount > 0 ? html`
+          <button class="btn btn-sm tuning-preview-btn" id="tab-livery-preview-btn">
+            ${liveryPreview === null ? "Show the paint skin" : "Hide the paint skin"}
+          </button>` : ""}
+        ${(liveries && canPaint || !canPaint && analysis !== null && paintCount > 0)
+          && liveryPreview?.ok && liveryPreview.originalUrl ? html`
+          <div class="livery-preview" id="tab-livery-preview">
+            <figure class="livery-thumb">
+              <img src="${liveryPreview.originalUrl}" alt="original paint" />
+              <figcaption class="text-2xs">${liveryPreview.hasBakedPaint ? "baked (livery 1)" : "current skin"}</figcaption>
+            </figure>
+            ${liveryPreview.hasBakedPaint ? html`<span class="livery-arrow">→</span>` : ""}
+            <figure class="livery-thumb">
+              <img src="${liveryPreview.neutralizedUrl}" alt="neutralized paint" />
+              <figcaption class="text-2xs">${liveryPreview.hasBakedPaint ? "repaintable (livery 2)" : "unchanged (tintable)"}</figcaption>
+            </figure>
+          </div>` : ""}
+        ${liveryPreview && !liveryPreview.ok && liveryPreview.error ? html`
+          <div class="text-faint text-2xs">${escapeHtml(liveryPreview.error)}</div>` : ""}
+      </div>`;
   }
 
   function renderProgress(): void {

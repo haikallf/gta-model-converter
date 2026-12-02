@@ -1,4 +1,5 @@
 #if RAGE_SUPPORT && RAGE_GEN9
+using VehicleForge.Core;
 using VehicleForge.Core.Ir;
 using VehicleForge.Core.Packaging;
 using VehicleForge.Core.Reporting;
@@ -96,7 +97,23 @@ public sealed class AddonConversionService
         //    Sa = convert the SA vehicle's own handling.cfg entry (opt-in because
         //    a custom handling entry is a new game-side code path).
         options ??= new AddonOptions();
-        var vehicle = new Vehicle { Name = modelName };
+        // M8: the IR that fed the yft is re-read here so the metas know the mod
+        // parts (tuning) and liveries (paint-as-livery) the pipeline produced —
+        // the same steps run again (they are pure IR-to-IR, deterministic), with
+        // the OUTPUT model name so the livery textures match the shipped ytd.
+        var vehicle = ReadVehicleIr(dffPath, profile, overridesPath, report, modelName);
+        if (vehicle.Extras.TryGetValue("v.modParts", out var modObj) && modObj is List<Dictionary<string, object>> modParts)
+        {
+            options = options with { ModParts = modParts };
+        }
+
+        if (vehicle.Extras.TryGetValue("v.liveries", out var livObj) && livObj is List<string> liveries)
+        {
+            // The livery names already carry the OUTPUT model name (the pipeline
+            // ran with it); the game resolves the ytd textures by these names.
+            options = options with { Liveries = liveries };
+        }
+
         var useSaHandling = options.HandlingMode == AddonHandlingMode.Sa;
         SaHandlingEntry? saHandling = null;
         if (useSaHandling)
@@ -190,6 +207,52 @@ public sealed class AddonConversionService
             dlcPath);
 
         return new AddonConversionResult(modelName, packName, dlcPath, installTxtPath, metas.Keys.ToList(), packResult);
+    }
+
+    /// <summary>
+    /// Re-reads the SA dff into the IR and runs the IR-to-IR pipeline steps (the
+    /// same ones the yft conversion ran, deterministic) so the meta generator
+    /// sees the mod parts and liveries the conversion produced.
+    /// </summary>
+    private static Vehicle ReadVehicleIr(
+        string dffPath, string? profile, string? overridesPath, Report report, string? outputName = null)
+    {
+        try
+        {
+            var vehicle = new VehicleForge.Formats.Rw.Dff.DffReader()
+                .Read(dffPath, new ReadOptions(), report);
+
+            // The same texture attachment the conversion service performs: the
+            // liveries reference the vehicle's own diffuse textures.
+            var txdPath = System.IO.Path.ChangeExtension(dffPath, ".txd");
+            if (System.IO.File.Exists(txdPath))
+            {
+                foreach (var texture in new VehicleForge.Formats.Rw.Txd.TxdReader().Read(txdPath, report))
+                {
+                    if (!vehicle.Textures.Any(t => string.Equals(t.Name, texture.Name, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        vehicle.AddTexture(texture);
+                    }
+                }
+            }
+
+            var frameMap = VehicleForge.Core.Transforms.FrameMapTable.Load(overridesPath, report);
+            var profileLoad = VehicleForge.Core.Transforms.VehicleProfile.Load(profile, report);
+            var settingsLoad = VehicleForge.Core.Settings.Load();
+            foreach (var step in SaToLegacyConversionService.BuildSteps(profileLoad, frameMap, settingsLoad))
+            {
+                step.Apply(vehicle, new TransformContext { Settings = settingsLoad, OutputName = outputName }, report);
+            }
+
+            return vehicle;
+        }
+        catch (Exception ex)
+        {
+            report.Warn("VF-ADN-105",
+                $"The SA vehicle could not be re-read for the metas ({ex.Message}); mod parts and liveries are not generated.",
+                dffPath);
+            return new Vehicle { Name = System.IO.Path.GetFileNameWithoutExtension(dffPath) };
+        }
     }
 
     /// <summary>

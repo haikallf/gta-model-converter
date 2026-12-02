@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   buildPartList,
+  canTintSkin,
   classifyPart,
   computeStats,
   groupParts,
@@ -177,5 +178,19 @@ describe("groupParts", () => {
   it("does not mark a group of plain parts", () => {
     const groups = groupParts(["chassis", "wheel_lf_dummy"]);
     expect(groups.find((g) => g.label === "Chassis")?.multiVariant).toBe(false);
+  });
+});
+
+describe("canTintSkin", () => {
+  it("tints a normal (untinted) skin", () => {
+    expect(canTintSkin({ bakedPaint: false, mode: "original" })).toBe(true);
+  });
+
+  it("does not tint a baked skin — the game cannot either", () => {
+    expect(canTintSkin({ bakedPaint: true, mode: "original" })).toBe(false);
+  });
+
+  it("tints the repaintable base even when the source was baked", () => {
+    expect(canTintSkin({ bakedPaint: true, mode: "neutral" })).toBe(true);
   });
 });

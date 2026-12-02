@@ -57,7 +57,12 @@ public sealed partial class EngineBridge
         /// <summary>Handling source: "stock" (template) or "sa" (convert the SA entry).</summary>
         string? HandlingMode = null,
         /// <summary>vehicles.meta layout override (default: the profile's).</summary>
-        string? Layout = null);
+        string? Layout = null,
+        // --- M8 tuning / liveries ---
+        /// <summary>Tuning: convert/synthesize mod-shop parts ("on" default). "off" skips them.</summary>
+        string? Tuning = null,
+        /// <summary>Paint-as-livery: neutralize baked paint so the colour changes ("on" default). "off" skips it.</summary>
+        string? Liveries = null);
 
     /// <summary>Where every output file landed, for the result card (L2).</summary>
     public sealed record ConvertResult(
@@ -258,6 +263,293 @@ public sealed partial class EngineBridge
         return checks;
     }
 
+    /// <summary>
+    /// M8 L7 analysis: what tuning and paint-as-livery CAN be done for a source
+    /// model — which slots the SA upgrade frames already carry (harnessable),
+    /// which would be synthesized, and whether the paint is baked into the
+    /// diffuse (needs neutralizing) or already tintable. Powers the Convert
+    /// tab's tuning/paint CTA.
+    /// </summary>
+    public sealed record TuningAnalysis(
+        bool Ok,
+        string? Error = null,
+        /// <summary>Slots found in the SA upgrade frames (real geometry).</summary>
+        IReadOnlyList<string>? HarnessedSlots = null,
+        /// <summary>Slots that would be synthesized (generic, fitted to the body).</summary>
+        IReadOnlyList<string>? SynthesizedSlots = null,
+        /// <summary>The SA upgrade frame names that were recognized.</summary>
+        IReadOnlyList<string>? HarnessPartNames = null,
+        /// <summary>True when at least one paint material's diffuse carries baked colour (neutralize → repaintable).</summary>
+        bool HasBakedPaint = false,
+        /// <summary>Paint materials found (primary/secondary).</summary>
+        int PaintMaterialCount = 0,
+        /// <summary>True when a paint diffuse exists to neutralize.</summary>
+        bool CanMakeLiveries = false);
+
+    public TuningAnalysis AnalyzeTuning(string sourcePath)
+    {
+        try
+        {
+            if (!File.Exists(sourcePath))
+            {
+                return new TuningAnalysis(false, Error: $"File not found: {sourcePath}");
+            }
+
+            var ext = Path.GetExtension(sourcePath).ToLowerInvariant();
+            if (ext != ".dff" && ext != ".yft")
+            {
+                return new TuningAnalysis(false, Error: "Tuning analysis needs a .dff or .yft model.");
+            }
+
+            var report = new Report();
+            VehicleForge.Core.Ir.Vehicle vehicle;
+            if (ext == ".yft")
+            {
+                vehicle = new VehicleForge.Formats.Rage.YftReader().Read(sourcePath, new ReadOptions(), report);
+            }
+            else
+            {
+                vehicle = new DffReader().Read(sourcePath, new ReadOptions(), report);
+            }
+
+            AttachSourceTextures(vehicle, sourcePath, report);
+
+            // Run the analysis steps (harness/synthesis logic lives in ModPartsStep;
+            // the material classification must run first so the paint roles and
+            // the upgrade frames are known).
+            var frameMap = VehicleForge.Core.Transforms.FrameMapTable.Load(null, report);
+            var context = new TransformContext { Settings = Settings.Load() };
+            new VehicleForge.Core.Transforms.PartClassifyStep(frameMap).Apply(vehicle, context, report);
+            new VehicleForge.Core.Transforms.MaterialMapStep().Apply(vehicle, context, report);
+            new VehicleForge.Core.Transforms.ModPartsStep().Apply(vehicle, context, report);
+
+            return AnalyzeVehicleTuning(vehicle, report);
+        }
+        catch (Exception ex)
+        {
+            return new TuningAnalysis(false, Error: ex.Message);
+        }
+    }
+
+    private static TuningAnalysis AnalyzeVehicleTuning(
+        VehicleForge.Core.Ir.Vehicle vehicle, Report report)
+    {
+        var mods = vehicle.Extras.TryGetValue("v.modParts", out var mpObj)
+            && mpObj is List<Dictionary<string, object>> list ? list : [];
+
+        var harnessed = mods.Where(m => !(bool)m["synthesized"]).Select(m => (string)m["slot"]).Distinct().ToList();
+        var synthesized = mods.Where(m => (bool)m["synthesized"]).Select(m => (string)m["slot"]).Distinct().ToList();
+        var harnessNames = mods.Where(m => !(bool)m["synthesized"]).Select(m => (string)m["name"]).ToList();
+
+        // Paint analysis: a paint material with a diffuse is the body skin. A
+        // SATURATED skin means the colour is baked into the texture (modded
+        // cars) — V tints via colour indices, so the colour cannot change
+        // until the skin is neutralized. A grey skin (the stock SA grunge) is
+        // already tintable: nothing to do.
+        var paints = vehicle.Materials.Where(m =>
+            m.Role is VehicleForge.Core.Ir.MaterialRole.PaintPrimary
+                or VehicleForge.Core.Ir.MaterialRole.PaintSecondary).ToList();
+        var paintTextures = paints
+            .Select(p => p.Textures.Diffuse)
+            .Where(d => d is { Length: > 0 })
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Select(d => vehicle.Textures.FirstOrDefault(t => string.Equals(t.Name, d, StringComparison.OrdinalIgnoreCase)))
+            .Where(t => t is not null)
+            .Select(t => t!)
+            .ToList();
+
+        var hasBakedPaint = paintTextures.Any(IsSaturated);
+
+        return new TuningAnalysis(
+            true,
+            HarnessedSlots: harnessed,
+            SynthesizedSlots: synthesized,
+            HarnessPartNames: harnessNames,
+            HasBakedPaint: hasBakedPaint,
+            PaintMaterialCount: paints.Count,
+            CanMakeLiveries: hasBakedPaint);
+    }
+
+    /// <summary>
+    /// True when the texture carries real colour over a large part of the skin:
+    /// the paint is baked into the pixels and the game's colour tint cannot
+    /// show through. A few coloured pixels (a stripe, a logo, rust in the
+    /// stock grunge) do not count — those are details, not a painted body.
+    /// </summary>
+    private static bool IsSaturated(VehicleForge.Core.Ir.Texture texture)
+    {
+        var pixels = texture.Pixels;
+        var saturated = 0;
+        var counted = 0;
+        for (var i = 0; i + 3 < pixels.Length; i += 4)
+        {
+            var r = pixels[i];
+            var g = pixels[i + 1];
+            var b = pixels[i + 2];
+            var max = Math.Max(r, Math.Max(g, b));
+            var min = Math.Min(r, Math.Min(g, b));
+            if (max < 16)
+            {
+                continue; // near-black detail
+            }
+
+            counted++;
+            if (max > 0 && (max - min) / (float)max > 0.25f)
+            {
+                saturated++;
+            }
+        }
+
+        if (counted == 0)
+        {
+            return false;
+        }
+
+        // A painted body colours most of the skin; the stock SA grunge has
+        // almost none (a few rust pixels).
+        return saturated * 100 >= counted * 25;    }
+
+    /// <summary>The before/after preview of the paint-as-livery conversion.</summary>
+    public sealed record LiveryPreviewResult(
+        bool Ok,
+        string? Error = null,
+        /// <summary>The original baked paint (PNG data URL).</summary>
+        string? OriginalUrl = null,
+        /// <summary>The neutralized repaintable base (PNG data URL).</summary>
+        string? NeutralizedUrl = null,
+        /// <summary>The texture name that was neutralized.</summary>
+        string? TextureName = null,
+        /// <summary>True when the paint carries colour (the neutralize step changes it).</summary>
+        bool HasBakedPaint = false);
+
+    /// <summary>
+    /// M8 L7: previews what "Make paint changeable" does — the paint diffuse
+    /// and its neutralized twin side by side, so the user sees the repaintable
+    /// base BEFORE converting. Cheap: pixels are computed in memory, PNG-encoded.
+    /// </summary>
+    public LiveryPreviewResult GetLiveryPreview(string sourcePath)
+    {
+        try
+        {
+            if (!File.Exists(sourcePath))
+            {
+                return new LiveryPreviewResult(false, Error: $"File not found: {sourcePath}");
+            }
+
+            var report = new Report();
+            VehicleForge.Core.Ir.Vehicle vehicle;
+            var ext = Path.GetExtension(sourcePath).ToLowerInvariant();
+            if (ext == ".yft")
+            {
+                vehicle = new VehicleForge.Formats.Rage.YftReader().Read(sourcePath, new ReadOptions(), report);
+            }
+            else
+            {
+                vehicle = new DffReader().Read(sourcePath, new ReadOptions(), report);
+            }
+
+            AttachSourceTextures(vehicle, sourcePath, report);
+
+            // Find the first paint diffuse (the skin that would be neutralized).
+            // The paint roles are assigned by the transform pipeline, so the
+            // material classification runs first.
+            new VehicleForge.Core.Transforms.MaterialMapStep()
+                .Apply(vehicle, new TransformContext { Settings = Settings.Load() }, report);
+            var paint = vehicle.Materials.FirstOrDefault(m =>
+                m.Role is VehicleForge.Core.Ir.MaterialRole.PaintPrimary
+                    or VehicleForge.Core.Ir.MaterialRole.PaintSecondary
+                && m.Textures.Diffuse is { Length: > 0 });
+            var paintTexture = paint is null
+                ? null
+                : vehicle.Textures.FirstOrDefault(t => string.Equals(t.Name, paint.Textures.Diffuse, StringComparison.OrdinalIgnoreCase));
+            if (paintTexture is null)
+            {
+                return new LiveryPreviewResult(false,
+                    Error: "This model has no painted texture (already tintable, or untextured).");
+            }
+
+            // Neutralize with the exact production algorithm: run the real step
+            // on a minimal host vehicle carrying the paint texture.
+            var probe = new VehicleForge.Core.Ir.Texture
+            {
+                Name = paintTexture.Name,
+                Width = paintTexture.Width,
+                Height = paintTexture.Height,
+                Pixels = paintTexture.Pixels,
+            };
+
+            // Run the real step on a minimal vehicle to reuse the production code.
+            var host = new VehicleForge.Core.Ir.Vehicle { Name = "vf_preview" };
+            host.AddTexture(probe);
+            var material = new VehicleForge.Core.Ir.Material { Name = "preview", Role = paint!.Role };
+            material.Textures.Diffuse = paintTexture.Name;
+            host.AddMaterial(material);
+            new VehicleForge.Core.Transforms.PaintAsLiveryStep()
+                .Apply(host, new TransformContext { Settings = Settings.Load() }, report);
+
+            var neutralized = host.Textures.FirstOrDefault(t => t.Name == "vf_preview_sign_2");
+            if (neutralized is null)
+            {
+                return new LiveryPreviewResult(false, Error: "The paint could not be neutralized.");
+            }
+
+            return new LiveryPreviewResult(
+                true,
+                OriginalUrl: PngDataUrl(paintTexture),
+                NeutralizedUrl: PngDataUrl(neutralized),
+                TextureName: paintTexture.Name,
+                HasBakedPaint: IsSaturated(paintTexture));
+        }
+        catch (Exception ex)
+        {
+            return new LiveryPreviewResult(false, Error: ex.Message);
+        }
+    }
+
+    /// <summary>
+    /// Loads the model's textures: its own .txd/.ytd plus the shared
+    /// vehicle.txd / wheels.txd next to it (stock SA cars reference those,
+    /// not their own .txd).
+    /// </summary>
+    private static void AttachSourceTextures(
+        VehicleForge.Core.Ir.Vehicle vehicle, string sourcePath, Report report)
+    {
+        var ext = Path.GetExtension(sourcePath).ToLowerInvariant();
+        var dir = Path.GetDirectoryName(sourcePath) ?? ".";
+        var paths = ext == ".yft"
+            ? new[] { Path.ChangeExtension(sourcePath, ".ytd") }
+            : new[] { Path.ChangeExtension(sourcePath, ".txd"), Path.Combine(dir, "vehicle.txd"), Path.Combine(dir, "wheels.txd") };
+
+        foreach (var path in paths)
+        {
+            if (!File.Exists(path))
+            {
+                continue;
+            }
+
+            try
+            {
+                if (ext == ".yft")
+                {
+                    new VehicleForge.Formats.Rage.YtdReader().ReadInto(vehicle, path, report);
+                    continue;
+                }
+
+                foreach (var texture in new TxdReader().Read(path, report))
+                {
+                    if (!vehicle.Textures.Any(t => string.Equals(t.Name, texture.Name, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        vehicle.AddTexture(texture);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                report.Warn("VF-ENG-320", $"The textures of '{path}' could not be read: {ex.Message}", path);
+            }
+        }
+    }
+
     /// <summary>One generated texture entry for the L6 panel.</summary>
     public sealed record GeneratedMapDto(
         string Name,
@@ -438,6 +730,36 @@ public sealed partial class EngineBridge
 
     /// <summary>SA .dff -> V Legacy (the M5 pipeline; replace-mode template merge).</summary>
     private ConvertResult ConvertSaToLegacy(
+        ConvertRequest request, string outDir, Report report, Action<string, string?> step)
+    {
+        // M8: per-request feature flags (tuning / paint-as-livery).
+        var previousAmbient = VehicleForge.Core.Settings.Ambient;
+        var ambient = VehicleForge.Core.Settings.Load();
+        if (!string.IsNullOrWhiteSpace(request.Tuning))
+        {
+            ambient.Tuning = request.Tuning!;
+        }
+
+        if (!string.IsNullOrWhiteSpace(request.Liveries))
+        {
+            ambient.Liveries = request.Liveries!;
+        }
+
+        VehicleForge.Core.Settings.Ambient = ambient;
+        ConvertResult result;
+        try
+        {
+            result = ConvertSaToLegacyCore(request, outDir, report, step);
+        }
+        finally
+        {
+            VehicleForge.Core.Settings.Ambient = previousAmbient;
+        }
+
+        return result;
+    }
+
+    private ConvertResult ConvertSaToLegacyCore(
         ConvertRequest request, string outDir, Report report, Action<string, string?> step)
     {
         step("read", "reading the SA model");
@@ -862,6 +1184,35 @@ public sealed partial class EngineBridge
     {
         var modelName = request.ModelName ?? Path.GetFileNameWithoutExtension(request.InputPath);
         var packName = modelName.StartsWith("vf_", StringComparison.OrdinalIgnoreCase) ? modelName : "vf_" + modelName;
+
+        // M8: per-request feature flags (tuning / paint-as-livery) applied as an
+        // ambient settings override for the duration of this conversion.
+        var previousAmbient = VehicleForge.Core.Settings.Ambient;
+        var ambient = VehicleForge.Core.Settings.Load();
+        if (!string.IsNullOrWhiteSpace(request.Tuning))
+        {
+            ambient.Tuning = request.Tuning!;
+        }
+
+        if (!string.IsNullOrWhiteSpace(request.Liveries))
+        {
+            ambient.Liveries = request.Liveries!;
+        }
+
+        VehicleForge.Core.Settings.Ambient = ambient;
+        try
+        {
+            return ConvertSaAddonCore(request, outDir, report, step, modelName, packName);
+        }
+        finally
+        {
+            VehicleForge.Core.Settings.Ambient = previousAmbient;
+        }
+    }
+
+    private ConvertResult ConvertSaAddonCore(
+        ConvertRequest request, string outDir, Report report, Action<string, string?> step, string modelName, string packName)
+    {
 
         // M8 flow: user-customizable identity (nulls fall back to derived
         // defaults inside the generator).

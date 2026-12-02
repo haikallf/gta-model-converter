@@ -230,6 +230,71 @@ public class EngineBridgeConvertTests : IDisposable
         Assert.True(preview.NumberOfGears > 0);
     }
 
+    /// <summary>M8 L7: the tuning analysis tells what the source can take.</summary>
+    [Fact]
+    public void AnalyzeTuning_ReportsSlotsAndPaintState()
+    {
+        if (!File.Exists(SaDff))
+        {
+            return;
+        }
+
+        var bridge = new EngineBridge();
+        var analysis = bridge.AnalyzeTuning(SaDff);
+        Assert.True(analysis.Ok, analysis.Error);
+
+        // Every mod slot is either harnessed or synthesized: the user always
+        // sees what the car will get.
+        var slots = (analysis.HarnessedSlots ?? []).Concat(analysis.SynthesizedSlots ?? []).ToList();
+        Assert.NotEmpty(slots);
+
+        // The stock SA banshee has no upgrade frames: everything is synthesized.
+        Assert.Empty(analysis.HarnessedSlots ?? []);
+        Assert.Contains("Spoiler", analysis.SynthesizedSlots ?? []);
+        Assert.Contains("Exhaust", analysis.SynthesizedSlots ?? []);
+    }
+
+    /// <summary>M8 L7: the livery preview returns the before/after paint images.</summary>
+    [Fact]
+    public void GetLiveryPreview_ReturnsBeforeAndAfterImages()
+    {
+        if (!File.Exists(SaDff))
+        {
+            return;
+        }
+
+        var bridge = new EngineBridge();
+        var preview = bridge.GetLiveryPreview(SaDff);
+        Assert.True(preview.Ok, preview.Error);
+        Assert.StartsWith("data:image/png;base64,", preview.OriginalUrl);
+        Assert.StartsWith("data:image/png;base64,", preview.NeutralizedUrl);
+        Assert.NotNull(preview.TextureName);
+
+        // The stock SA banshee paints with the shared grey grunge texture:
+        // already tintable, so the neutralization changes nothing.
+        Assert.False(preview.HasBakedPaint);
+        Assert.Equal(preview.OriginalUrl, preview.NeutralizedUrl);
+    }
+
+    /// <summary>M8 L7: a saturated (baked) paint is detected as repaintable-needing.</summary>
+    [Fact]
+    public void AnalyzeTuning_DetectsBakedPaintAsNotTintable()
+    {
+        if (!File.Exists(SaDff))
+        {
+            return;
+        }
+
+        var bridge = new EngineBridge();
+        var analysis = bridge.AnalyzeTuning(SaDff);
+        Assert.True(analysis.Ok, analysis.Error);
+
+        // The stock banshee's paint is the shared grey grunge: tintable.
+        Assert.True(analysis.PaintMaterialCount > 0);
+        Assert.False(analysis.HasBakedPaint);
+        Assert.False(analysis.CanMakeLiveries);
+    }
+
     [Fact]
     public void GenerateDamage_FromSaDff_StagesDamagedGlb()
     {

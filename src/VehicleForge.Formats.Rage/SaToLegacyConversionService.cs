@@ -50,10 +50,10 @@ public sealed class SaToLegacyConversionService
         // defaults are read from the settings file, so a feature can be turned
         // off without a code change.
         var settings = Settings.Load();
-        var context = new TransformContext { Settings = settings };
+        var context = new TransformContext { Settings = settings, OutputName = outputName };
 
         var log = new List<string>();
-        foreach (var step in BuildSteps(profile, frameMap))
+        foreach (var step in BuildSteps(profile, frameMap, settings))
         {
             step.Apply(vehicle, context, report);
             log.Add(step.Name);
@@ -92,7 +92,7 @@ public sealed class SaToLegacyConversionService
         return new Result(result.YftPath, result.YtdPath, result.BoneCount, result.TriangleCount, result.TextureCount, log);
     }
 
-    /// <summary>The ordered M5/M7 transform pipeline (each step individually testable).</summary>
+    /// <summary>The ordered M5/M7/M8 transform pipeline (each step individually testable).</summary>
     public static ITransformStep[] BuildSteps(VehicleProfile profile, FrameMapTable frameMap) =>
     [
         new PartClassifyStep(frameMap),
@@ -102,9 +102,25 @@ public sealed class SaToLegacyConversionService
         new GlassSeparationStep(), // M7 task 4: glass separation + report
         new TextureConvertStep(),
         new NormalSpecularStep(), // M7 task 2: generated normal/specular maps
+        new PaintAsLiveryStep(), // M8: baked paint -> repaintable liveries
+        new ModPartsStep(), // M8: upgrade geometry -> mod-shop parts
         new CollisionBuildStep(profile),
         new ScaleCheckStep(profile),
     ];
+
+    /// <summary>The steps above gated by the user's settings (off features are skipped).</summary>
+    public static ITransformStep[] BuildSteps(VehicleProfile profile, FrameMapTable frameMap, Settings settings) =>
+        BuildSteps(profile, frameMap)
+            .Where(step => step.Name switch
+            {
+                "PaintAsLivery" => !IsOff(settings.Liveries),
+                "ModParts" => !IsOff(settings.Tuning),
+                _ => true,
+            })
+            .ToArray();
+
+    private static bool IsOff(string value) =>
+        string.Equals(value, "off", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// A quick thumbnail: the first paint-role diffuse scaled to 256×256 (nearest

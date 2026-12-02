@@ -96,6 +96,10 @@ export interface BridgeConvertRequest {
   /** "stock" (template handling) or "sa" (convert the SA entry). */
   handlingMode?: string;
   layout?: string;
+  /** M8 tuning: "on" (default) converts/synthesizes mod parts; "off" skips them. */
+  tuning?: string;
+  /** M8 paint-as-livery: "on" (default) makes baked paint repaintable; "off" skips it. */
+  liveries?: string;
 }
 
 export interface BridgeHandlingPreview {
@@ -153,6 +157,31 @@ export interface BridgeReadinessCheck {
   fixHint?: string;
 }
 
+export interface BridgeLiveryPreview {
+  ok: boolean;
+  error?: string;
+  originalUrl?: string;
+  neutralizedUrl?: string;
+  textureName?: string;
+  /** True when the paint carries colour (the neutralization changes it). */
+  hasBakedPaint?: boolean;
+}
+
+export interface BridgeTuningAnalysis {
+  ok: boolean;
+  error?: string;
+  /** Slots found in the SA upgrade frames (real geometry). */
+  harnessedSlots?: string[];
+  /** Slots that would be synthesized (generic, fitted to the body). */
+  synthesizedSlots?: string[];
+  /** Recognized SA upgrade frame names. */
+  harnessPartNames?: string[];
+  /** True when the paint is baked into the diffuse (needs neutralizing). */
+  hasBakedPaint?: boolean;
+  paintMaterialCount?: number;
+  canMakeLiveries?: boolean;
+}
+
 export interface Bridge {
   available: boolean;
   openFile(): Promise<BridgeOpenResult>;
@@ -189,6 +218,10 @@ export interface Bridge {
   stageGlb(path: string): Promise<BridgeOpenResult>;
   /** M8 flow: the SA handling entry preview (performance stats). */
   getHandlingPreview(vehicleName: string): Promise<BridgeHandlingPreview>;
+  /** M8 L7: what tuning can be done for a source (harnessed vs synthesized slots). */
+  analyzeTuning(sourcePath: string): Promise<BridgeTuningAnalysis>;
+  /** M8 L7: the before/after preview of the paint-as-livery neutralization. */
+  getLiveryPreview(sourcePath: string): Promise<BridgeLiveryPreview>;
   /** M8 flow: generate damage variants on the fly (stages a new glb). */
   generateDamage(sourcePath: string, severity?: string): Promise<BridgeGenerateDamageResult>;
 }
@@ -400,6 +433,20 @@ class HostBridge implements Bridge {
 
   getHandlingPreview(vehicleName: string): Promise<BridgeHandlingPreview> {
     return this.call<BridgeHandlingPreview>("getHandlingPreview", vehicleName).catch((err: Error) => ({
+      ok: false,
+      error: err.message,
+    }));
+  }
+
+  analyzeTuning(sourcePath: string): Promise<BridgeTuningAnalysis> {
+    return this.call<BridgeTuningAnalysis>("analyzeTuning", sourcePath).catch((err: Error) => ({
+      ok: false,
+      error: err.message,
+    }));
+  }
+
+  getLiveryPreview(sourcePath: string): Promise<BridgeLiveryPreview> {
+    return this.call<BridgeLiveryPreview>("getLiveryPreview", sourcePath).catch((err: Error) => ({
       ok: false,
       error: err.message,
     }));

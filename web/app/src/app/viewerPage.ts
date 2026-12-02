@@ -6,6 +6,7 @@ import {
   type ViewerLightPreset,
   type LoadedInfo,
   type CameraPreset,
+  type LiveryMode,
   isDamaged,
   variantBaseName,
   classifyPart,
@@ -131,6 +132,12 @@ export function renderViewerPage(root: HTMLElement): void {
             <div class="paint-row">
               <label for="paint-dirt">Dirt level</label>
               <input type="range" id="paint-dirt" min="0" max="1" step="0.05" value="0" aria-label="Dirt level" />
+            </div>
+            <div class="paint-row paint-livery-row">
+              <label>Paint skin (livery preview)</label>
+              <div class="livery-status" id="livery-status">
+                <span class="text-faint text-xs">No model loaded</span>
+              </div>
             </div>
             <div class="paint-row paint-row-damage">
               <label>Damage preview</label>
@@ -406,6 +413,118 @@ export function renderViewerPage(root: HTMLElement): void {
   // when present the toggle swaps them in; when absent (and a source is
   // known) the Generate CTA builds the damage variants on the fly and
   // reloads the preview.
+  // Paint skin / livery preview (M8 L7): the paint-as-livery CTA in the Paint
+  // tab. It shows whether the car's paint is baked (colour cannot change in
+  // game) or tintable, and previews the neutralized base ON THE 3D MODEL —
+  // the colour pickers above then tint it live, exactly like the game's
+  // LSC repaint will.
+  let liveryPreviewData: import("../bridge/bridge.js").BridgeLiveryPreview | null = null;
+  let liveryAnalysis: import("../bridge/bridge.js").BridgeTuningAnalysis | null = null;
+  let liveryMode: LiveryMode = "original";
+
+  function renderLiveryStatus(): void {
+    const box = root.querySelector("#livery-status") as HTMLElement | null;
+    if (!box) return;
+
+    const hasModel = !!viewer.getModel();
+    if (!hasModel) {
+      liveryPreviewData = null;
+      liveryMode = "original";
+      box.innerHTML = `<span class="text-faint text-xs">No model loaded</span>`;
+      return;
+    }
+
+    if (!currentSourcePath) {
+      box.innerHTML = `<span class="text-faint text-xs">The source path is unknown (re-import to preview the skin).</span>`;
+      return;
+    }
+
+    if (liveryAnalysis && !liveryAnalysis.ok) {
+      box.innerHTML = `<span class="text-faint text-xs">${liveryAnalysis.error ?? "The paint could not be analyzed."}</span>`;
+      return;
+    }
+
+    const canMake = liveryAnalysis?.canMakeLiveries ?? false;
+    const paintCount = liveryAnalysis?.paintMaterialCount ?? 0;
+    const hasBaked = liveryAnalysis?.hasBakedPaint ?? false;
+
+    if (liveryAnalysis === null) {
+      box.innerHTML = `<span class="text-faint text-xs">analyzing the paint…</span>`;
+      return;
+    }
+
+    if (paintCount === 0) {
+      box.innerHTML = `<span class="text-faint text-xs">This model has no paint materials — the colour comes from the textures as they are.</span>`;
+      return;
+    }
+
+    if (!hasBaked) {
+      box.innerHTML = html`
+        <div class="text-faint text-xs">The paint is already tintable — the colour pickers above work on this model as it is.</div>`;
+      return;
+    }
+
+    box.innerHTML = html`
+      <div class="text-faint text-xs">
+        ${liveryMode === "original"
+          ? "The paint is baked into the texture — the pickers above change nothing. Switch to the repaintable base to try colours:"
+          : "The repaintable base is ON: pick a colour above and watch the model. This is what Los Santos Customs will do in-game."}
+      </div>
+      <div class="segmented" role="radiogroup" aria-label="Paint skin" id="livery-mode">
+        <button class="segment" role="radio" data-value="original" aria-checked="${liveryMode === "original"}">Baked skin</button>
+        <button class="segment" role="radio" data-value="neutral" aria-checked="${liveryMode === "neutral"}">Repaintable base</button>
+      </div>
+      ${!canMake ? "" : html`
+        <div class="text-faint text-2xs">Conversion turns the baked skin into livery 1 and this base into livery 2 (the Convert tab controls it).</div>`}
+    `;
+
+    for (const seg of box.querySelectorAll<HTMLButtonElement>("#livery-mode .segment")) {
+      seg.addEventListener("click", () => void setLiveryMode(seg.dataset.value as LiveryMode));
+    }
+  }
+
+  /** Switches the 3D preview's paint skin (fetches the neutral map on first use). */
+  async function setLiveryMode(mode: LiveryMode): Promise<void> {
+    if (mode === liveryMode) return;
+
+    if (mode === "neutral" && !liveryPreviewData) {
+      const status = root.querySelector("#livery-status") as HTMLElement | null;
+      if (status) status.innerHTML = `<span class="text-faint text-xs">loading the repaintable base…</span>`;
+      liveryPreviewData = await bridge.getLiveryPreview(currentSourcePath);
+      if (!liveryPreviewData.ok || !liveryPreviewData.neutralizedUrl) {
+        liveryPreviewData = null;
+        toast({ title: "The repaintable skin could not be generated.", kind: "error" });
+        renderLiveryStatus();
+        return;
+      }
+    }
+
+    liveryMode = mode;
+    viewer.applyLivery(
+      mode,
+      mode === "neutral" ? liveryPreviewData?.neutralizedUrl : undefined,
+      liveryPreviewData?.textureName,
+    );
+    renderLiveryStatus();
+  }
+
+  /** Fetches the paint analysis when a source becomes known. */
+  function armLiveryAnalysis(): void {
+    liveryAnalysis = null;
+    liveryPreviewData = null;
+    liveryMode = "original";
+    renderLiveryStatus();
+    if (!currentSourcePath || !bridge.available) return;
+    void bridge.analyzeTuning(currentSourcePath).then((analysis) => {
+      liveryAnalysis = analysis;
+      // A baked skin cannot be tinted in-game: the pickers must reflect that.
+      // (Set once, here — not on every re-render, or the mode switch would be
+      // undone by the re-render it triggers.)
+      viewer.setPaintTintable(!(analysis.hasBakedPaint ?? false));
+      renderLiveryStatus();
+    }).catch(() => undefined);
+  }
+
   function renderDamageStatus(): void {
     const box = root.querySelector("#damage-status") as HTMLElement | null;
     if (!box) return;
@@ -513,6 +632,8 @@ export function renderViewerPage(root: HTMLElement): void {
     renderDamageStatus();
     const tab = root.querySelector("#convert-tab-body") as HTMLElement;
     if (tab) tab.innerHTML = `<div class="convert-empty-mini text-faint text-xs">Import a model to convert it — drop a file or press Ctrl+O.</div>`;
+    renderLiveryStatus();
+    armLiveryAnalysis();
     document.dispatchEvent(new CustomEvent("vf:navigate", { detail: "convert" }));
     toast({ title: "Model discarded", kind: "info" });
   });
@@ -570,6 +691,12 @@ export function renderViewerPage(root: HTMLElement): void {
       if (sourcePath) {
         const handle = (root as HTMLElement & { vfConvertTab?: { armFor(path: string): void } }).vfConvertTab;
         handle?.armFor(sourcePath);
+      }
+
+      // M8 L7: the paint skin analysis follows the load (the Paint tab's CTA).
+      renderLiveryStatus();
+      if (sourcePath) {
+        armLiveryAnalysis();
       }
     } catch (err) {
       void bridge.log(`load failed ${name}: ${String(err)}`);

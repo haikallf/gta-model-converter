@@ -41,6 +41,20 @@ public sealed class Settings
     /// </summary>
     public string Damage { get; set; } = "off";
 
+    /// <summary>
+    /// M8 tuning: convert upgrade geometry into V mod-shop parts (on/off).
+    /// Default on: SA tuning frames (spoiler/skirts/exhaust) become carcols
+    /// modkit entries; missing slots are synthesized from the body bounds.
+    /// </summary>
+    public string Tuning { get; set; } = "on";
+
+    /// <summary>
+    /// M8 paint-as-livery: neutralize baked paint into liveries (on/off).
+    /// Default on: the original skin becomes livery 1, a neutralized repaintable
+    /// base becomes livery 2, and the body colour can be changed in-game.
+    /// </summary>
+    public string Liveries { get; set; } = "on";
+
     public string? Theme { get; set; }
 
     /// <summary>Accent hue preset (11-ui-revamp-plan.md S11): indigo, violet, cyan, teal, amber, rose, mono.</summary>
@@ -70,7 +84,17 @@ public sealed class Settings
 
     public static string ActiveFilePath => OverrideFilePath ?? DefaultFilePath;
 
-    public static Settings Load()
+    /// <summary>
+    /// Test/call-scoped in-memory override: when set, Load() returns this
+    /// instance instead of reading the file. The engine bridge uses it to
+    /// apply per-request feature flags (tuning/liveries) to the conversion
+    /// services, which load settings internally.
+    /// </summary>
+    public static Settings? Ambient { get; set; }
+
+    public static Settings Load() => Ambient ?? LoadFile();
+
+    private static Settings LoadFile()
     {
         var path = ActiveFilePath;
         if (!File.Exists(path))
